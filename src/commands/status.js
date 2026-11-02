@@ -1,12 +1,12 @@
 import { createRequire } from 'node:module'
 import { formatTokens } from '../renderer/ansi.js'
-import { currentPermissionPreset, currentWorkingDirectory, sessionEvents } from '../core/session-events.js'
+import { currentModelSelection, currentPermissionPreset, currentWorkingDirectory, sessionEvents } from '../core/session-events.js'
 
 const require = createRequire(import.meta.url)
 const { name: packageName, version: packageVersion } = require('../../package.json')
 
 export function handleStatus(app) {
-  const selection = app.ctx.agentDefaultModel?.currentSelection?.() ?? {}
+  const selection = currentModelSelection(app.agent, app.activeModel) ?? app.ctx.agentDefaultModel?.currentSelection?.() ?? {}
   const modelStr = `${selection.provider ?? 'unknown'}/${selection.model ?? 'unknown'}`
   const effortStr = app.currentEffort().toUpperCase()
   const planState = app.planModeService()?.get?.(app.agent) ?? { active: false, pending: undefined }

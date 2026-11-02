@@ -8,15 +8,16 @@
 2. 业务写入走官方 API：不要由 TUI 直接篡改 session log、权限状态、模型状态或 Harness 配置文件。
 3. durable event 是可重放状态的依据：恢复会话时，应由事件重建 UI，而不是使用未持久化的内存缓存猜测状态。
 4. 可选服务须 capability-detect：服务未挂载时显示明确提示或关闭该入口，不能静默伪造结果。
-5. Harness 仍为 developer preview：当前源码的依赖基线为 [`@deepseek-ai/dsh@0.2.1-rc.2`](https://www.npmjs.com/package/@deepseek-ai/dsh)。Session V4 的迁移由 Harness 负责，TUI 只经 `snapshotEvents()` 和 `sessionQuery` 投影；工具失败兼容读取 `message.isError` 与 `error.reason`，持久化生命周期由 `ctx.agents.create/resume()` 返回的 handle 管理。每次升级后，仍须复核 patch、注入服务、命令签名、事件 payload，并运行真实 Profile 的图片与 PTY 回归。
+5. Harness 仍为 developer preview：peer 依赖下限为 [`@deepseek-ai/dsh@0.2.1-rc.2`](https://www.npmjs.com/package/@deepseek-ai/dsh)，已按 `0.2.1-rc.5` 发布源码复核，实际运行时验证范围见下文。Session V4 的迁移由 Harness 负责，TUI 只经 `snapshotEvents()` 和 `sessionQuery` 投影；工具失败兼容读取 `message.isError` 与 `error.reason`，持久化生命周期由 `ctx.agents.create/resume()` 返回的 handle 管理。每次升级后，仍须复核 patch、注入服务、命令签名、事件 payload，并运行真实 Profile 的图片与 PTY 回归。
 
 ## 已适配的 Harness 能力
 
 | TUI 功能 | Harness 适配 | 状态来源 / 写路径 |
 | --- | --- | --- |
 | 创建、恢复和提交对话 | `ctx.agents`、`ctx.sessions`、`sessionQuery` | `agents.create/resume`、`agent.followup`、durable `session/event`；读取使用官方 `snapshotEvents()`，不直接持有 persistence service |
-| 流式输出、reasoning、工具调用、usage | `session/event`、`agent/status` | durable 消息/工具/usage 事件与 agent 状态 |
-| 模型与 effort | `ctx.llm`、`agentDefaultModel` | `inputModalities` 视觉能力、动态 reasoning efforts、request override、通过 `saveSelection()` 持久化完整默认模型与 effort 选择 |
+| 会话重命名 | `ctx.sessionTitle.rename(session, title)` | 官方服务规范化标题并记录完整 `session/title`，以 user source 固定手动标题；服务不可用或写入失败时显示错误 |
+| 流式输出、reasoning、工具调用、usage | `session/event`、`agent/status` | durable 消息/工具/usage 事件与 agent 状态；历史 reasoning/thought/thinking 与普通 text 分开展示 |
+| 模型与 effort | `ctx.llm`、`agentDefaultModel`、`session.requestHeader()` | 当前终端已确认选择优先，其次读取会话请求头，再用 Agent 初始路由；视觉能力、effort 和状态展示使用同一路由，通过 `saveSelection()` 保存新会话默认选择 |
 | Agent preset 与 plan/build | `agentPresets`、`planMode`、`subagentModelSelection` | preset mount/recompose 与 durable preset/plan 事件；Host 挂载官方 subagent model-selection settings 服务 |
 | 权限审批 | `permissionPresets`、`approval/request` | rc.1 `current(session)` / `set(session, name)`、审批回调、durable permission 事件 |
 | Slash 命令 | `ctx.commands` | 官方 command registry 的 find/list/execute |
@@ -37,6 +38,40 @@
 Reasoning effort 必须来自具体模型的 `reasoning.efforts` 元数据。官方适配器可直接提供能力；第三方中转或本地反向代理无法暴露该元数据时，由用户在 `models[].reasoningEfforts` 中声明选择 ID 到网关值的映射。元数据缺失时使用 Provider 默认行为，TUI 显示 `PROVIDER`，不生成或发送猜测档位；能力查询本身失败时则显示真实诊断。
 
 用户确认 effort 后，TUI 将当前 provider、model 与规范化 effort ID 作为一份完整选择交给 `agentDefaultModel.saveSelection()`。内存状态只在 Harness 设置写入成功后更新，因此新会话可通过 `currentSelection()` 恢复相同档位，写入失败也不会造成界面状态与持久化配置分叉。直接命令输入必须先匹配当前模型声明的 effort；无效值不会持久化。选择不支持 reasoning effort 的模型时，通过省略 `reasoningEffort` 的完整保存清除旧覆盖值。
+
+## 2026-11-02 · 最近版本复核
+
+本轮按用户选择优先保证 rc 系列，核对官方 [Release 列表](https://github.com/deepseek-ai/deepseek-harness/releases)，并读取 npm 发布的 `0.2.1-rc.5` 与 `0.2.2-alpha.2` 的 Agent、Agent Loop、Session、Tools、Base 和相关插件源码。
+
+| 版本 | 与 TUI 相关的变更 | 处理结论 |
+| --- | --- | --- |
+| [v0.2.1-rc.3](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.1-rc.3) | DeepSeek API Key 适配器调整模型列表更新方式；其他列出的变化属于 Web 交互 | TUI 已动态调用官方 Provider/Model 目录，无须写死新模型 ID |
+| [v0.2.1-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.1-rc.4) | 修复 ACP 诊断输出混入 stdout | TUI 独立终端 Host 所用服务签名保持兼容 |
+| [v0.2.1-rc.5](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.1-rc.5) | 优化思考内容展示 | 现有投影把 reasoning 与普通 text 分开展示；工具之间的助手正文也保持独立可见 |
+| [v0.2.2-alpha.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-alpha.2) | 模型选择、工具执行、投影生命周期及 Node 版本发生迁移 | 当前不声明支持，需完成下面的迁移与独立验证 |
+
+源码复核期间修复了现有 rc 路径的问题：恢复会话后，图片能力判断、effort、模型选择器、`/status`、旁路问答及提示建议可能读取全局默认模型，恢复后的首次请求也可能切到该默认路由。现在这些路径统一读取终端当前选择或官方会话请求头；新建会话才使用全局默认。提示词组装与后续请求使用同一次捕获的模型和 effort，组装期间的新选择从下一步生效。`/btw` 和提示建议同时合并终端当前 effort，避免恢复后修改档位、主请求尚未记录时继承旧历史值。`adapterDefaults.reasoningEffort` 标记的历史默认值不会变成显式 effort 选择，切换至无 effort 的模型也不会继承旧档位。该读取使用 Harness 增量维护的 `requestHeader()`，不会额外枚举持久化日志。
+
+验证边界：本地单元回归覆盖“会话视觉模型与全局文本模型不同”、恢复后的请求路由与 effort、组装与请求之间切换模型、监听器释放、切换模型后清除旧 effort、Provider 默认值恢复，以及标题服务缺失/失败处理。发版前独立审查发现并修复 1 项 P2：旁路 Agent 可能遗漏当前 effort 或显式使用陈旧 effort；新增 `/btw` 与提示建议各三种状态回归，独立复核无未关闭阻断项。`test:harness` 已在真实 `0.2.1-rc.2` 和隔离安装的 `0.2.1-rc.5` 上通过，覆盖真实 Session 请求头折叠、恢复后的提示词模型身份、手动标题重放、旁路提示词组装及 Chrome MCP 握手。
+
+`rc.5` 使用全新隔离 `DSH_HOME`，通过官方 CLI 安装当前源码 tarball 与本地 mock Provider，并核对安装代码与源码一致。以下五组 PTY 全部通过：
+
+- `pty-model-resume.py`：模型与 effort 切换；会话模型与全局默认不同时的 `/resume` 和 `-c`；恢复后原生图片直传；文本模型收到图片引用提示；提示词模型身份一致。
+- `pty-features.py`：审批 diff、流式思考折叠、工具组、导出、历史搜索、模型变体及同会话后续请求。
+- `pty-e2e.py`：启动、完整对话、审批、工具结果、权限切换、中断和退出。
+- `pty-image.py`：OSC 1337 与 Kitty 图片协议、附文图片和纯图片提交。
+- `pty-resume.py`：窄屏、四种 preset 切换、压缩入口和会话恢复。
+
+首次冒烟发现 `/rename` 直接追加 `{ title }`，缺少官方格式要求的 `messageSeqs` 和 `source`，导致持久化会话恢复报格式损坏；还会被进行中的自动标题生成覆盖。已改用官方 `sessionTitle.rename()`，由服务记录完整且固定的手动标题；修复后在另一全新隔离 Home 重跑通过。新增模型恢复用例已加入 `test:pty`。本轮没有覆盖真实云模型请求、浏览器工具实际调用、Windows 或完整 PTY 套件中的其他用例。
+
+### v0.2.2-alpha.2 迁移清单
+
+- **运行环境与依赖**：Harness 要求 Node.js `>=24.9.0`；当前 peer 范围不包含 `0.2.2-alpha.2`。应在独立 Profile 验证后再扩大支持范围。
+- **模型选择**：通过 `agent.model.current()` / `agent.model.select()` 读取和写入官方 `model/selection` 状态；在步骤准备之前完成选择。现有 `agent/request` 路由/effort 覆盖会被新版 Agent Loop 拒绝，必须迁移，并验证恢复与切换较小上下文模型的行为。
+- **工具执行配置**：移除根 patch 的 `tools.mode` / `DSH_TOOLS_MODE`，按 Agent 作用域挂载原生或 PTC executor；核对三种完整 preset 的执行器及 PTC runtime。旧 `agent-tool-presentation` 在 alpha.2 仍提供兼容包装，但已弃用。
+- **子 Agent 组合**：alpha.2 已移除 `@deepseek-ai/dsh-tool-subagent-control/list-agents` 导出和对应 Base entry。本项目根 patch 及 Standard/PTC/Cordis preset 仍引用该子路径，需一起迁移，并验证 Minimal 不会继承完整工具集。
+- **投影与权限恢复**：TUI 当前没有自行注册投影；组合仍需保留 `sessionProjections`，等待依赖服务激活。若新增投影，使用异步注册返回的句柄管理读取与释放，并验证审批/权限恢复。
+- **取消分类**：PTC 由调用方取消时返回 `ABORTED`；迁移时应让工具摘要把取消与执行失败分别呈现，并核对新版 Node PTC 的脚本语义。
 
 ## 允许保留在 TUI 本地的内容
 

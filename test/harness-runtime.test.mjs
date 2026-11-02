@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
+import { currentModelSelection } from '../src/core/session-events.js'
+import { TuiApp } from '../src/index.js'
+import { handleLocalCommand } from '../src/commands/registry.js'
 
 const runtimeRequire = createRequire(resolve(process.env.DSH_RUNTIME_DIR ?? '.', 'package.json'))
 const { Context } = await import(runtimeRequire.resolve('@deepseek-ai/cordis'))
@@ -20,6 +23,63 @@ try {
   await ctx.fiber.dispose()
 }
 console.log('✓ Harness runtime sidecar prompt passed')
+
+// Exercise the published Session fold, including its adapter-default marker.
+const { Session, SessionStore, canonicalHeader } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-session'))
+const session = Session.create('tui-model-compatibility')
+const explicitSelection = { provider: 'mock', model: 'resumed-model', reasoningEffort: 'high' }
+session.append('request/header', { header: canonicalHeader({ config: explicitSelection }), reason: 'initial' })
+assert.deepEqual(currentModelSelection({ session }), explicitSelection)
+session.append('request/header', {
+  header: canonicalHeader({ config: explicitSelection, adapterDefaults: { reasoningEffort: true } }),
+  reason: 'config-change'
+})
+assert.deepEqual(currentModelSelection({ session }), { provider: 'mock', model: 'resumed-model' })
+console.log('✓ Harness Session request-header route and provider-default effort passed')
+
+const modelCtx = new Context()
+try {
+  await modelCtx.plugin(SystemPrompt, { personaPrefix })
+  modelCtx.systemPrompt.variable('provider', () => 'initial-provider')
+  modelCtx.systemPrompt.variable('model', () => 'initial-model')
+  const disposeOverride = TuiApp.prototype.createRequestOverride.call({}, { ctx: modelCtx, session })
+  try {
+    const prompt = renderPrompt(await modelCtx.systemPrompt.assemble())
+    assert.match(prompt, /resumed-model/)
+    assert.doesNotMatch(prompt, /initial-model/)
+  } finally {
+    disposeOverride()
+  }
+} finally {
+  await modelCtx.fiber.dispose()
+}
+console.log('✓ Harness prompt assembly uses the resumed model identity')
+
+const { default: SessionProjections } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-session-projection'))
+const { default: SessionTitle, foldSessionTitle } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-session-title'))
+const titleCtx = new Context()
+try {
+  await titleCtx.plugin(SessionStore)
+  await titleCtx.plugin(SessionProjections)
+  await titleCtx.plugin(SessionTitle, { fallbackMaxWords: 12, fallbackMaxBytes: 128, maxTitleBytes: 256 })
+  const live = titleCtx.sessions.create('tui-rename-compatibility')
+  const renameLogs = []
+  handleLocalCommand({
+    ctx: titleCtx,
+    agent: { session: live },
+    log: (level, text) => renameLogs.push({ level, text }),
+    scheduleRender() {}
+  }, 'rename', '/rename  pinned   smoke title ')
+  assert.equal(renameLogs.at(-1).level, 'ok')
+  const replay = Session.create('tui-rename-replay', JSON.parse(JSON.stringify(live.snapshotEvents())))
+  const title = foldSessionTitle(replay.snapshotEvents())
+  assert.equal(title.title, 'pinned smoke title')
+  assert.deepEqual(title.messageSeqs, [])
+  assert.deepEqual(title.source, { kind: 'user' })
+} finally {
+  await titleCtx.fiber.dispose()
+}
+console.log('✓ Harness manual title uses the service and replays with its user source')
 
 const { Client } = await import(runtimeRequire.resolve('@modelcontextprotocol/client'))
 const { StdioClientTransport } = await import(runtimeRequire.resolve('@modelcontextprotocol/client/stdio'))

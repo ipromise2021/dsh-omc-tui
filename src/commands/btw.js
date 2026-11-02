@@ -1,4 +1,4 @@
-import { currentWorkingDirectory } from '../core/session-events.js'
+import { currentModelSelection, currentWorkingDirectory } from '../core/session-events.js'
 import { randomUUID } from 'node:crypto'
 import { safe, textOf, truncateWidth, visibleOf, widthOf } from '../renderer/ansi.js'
 import { userMessage } from '../core/events.js'
@@ -35,7 +35,7 @@ export async function handleBtw(app, line) {
   app.message = 'asking side query (ephemeral context)…'
   app.scheduleRender()
 
-  const selection = app.ctx.agentDefaultModel.currentSelection()
+  const selection = currentModelSelection(app.agent, app.activeModel) ?? app.ctx.agentDefaultModel.currentSelection()
   const tempSessionId = `side-${randomUUID()}`
 
   try {
@@ -48,7 +48,7 @@ export async function handleBtw(app, line) {
         origin: 'subagent',
         delegationDepth: (app.agent?.session?.header?.delegationDepth ?? 0) + 1
       },
-      agentOptions: { provider: selection.provider, model: selection.model },
+      agentOptions: { ...selection, ...(app.reasoningEffort !== undefined ? { reasoningEffort: app.reasoningEffort } : {}) },
       setup(agentCtx) {
         agentCtx.tools?.restrict?.({ allow: [] })
         agentCtx.tools?.guard?.(() => 'side query ephemeral agent cannot call tools')

@@ -37,3 +37,4 @@ python3 test/pty-image.py
 python3 test/pty-interaction.py
 python3 test/pty-queue.py
 python3 test/pty-resume.py
+python3 test/pty-model-resume.py

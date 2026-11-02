@@ -4,13 +4,13 @@
 
 [![GitHub](https://img.shields.io/badge/GitHub-ipromise2021%2Fdsh--omc--tui-181717?style=flat-square&logo=github)](https://github.com/ipromise2021/dsh-omc-tui)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-[![DeepSeek Harness](https://img.shields.io/badge/Harness-0.2.1--rc.2-00bcd4?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![DeepSeek Harness](https://img.shields.io/badge/Harness-0.2.1--rc.5-00bcd4?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node.js](https://img.shields.io/badge/Node.js-22.19%2B%20%7C%2024.2%2B-green?style=flat-square)](package.json)
 
 **DeepSeek Harness 的终端原生 TUI**
 
-> **当前源码适配 DeepSeek Harness `v0.2.1-rc.2`，尚未发布；npm `v0.2.17` 仍适配 `v0.2.0-rc.2`。**
-> **上一版本 `v0.2.16` 面向 DSH `v0.1.7-rc.2`，请勿混用。**
+> **TUI `v0.2.18` 适配 DeepSeek Harness `v0.2.1-rc.2`～`rc.5`，推荐使用已验证的 `rc.5`；暂不支持 `v0.2.2-alpha.2`。**
+> **TUI `v0.2.17` 配套 DSH `v0.2.0-rc.2`，请按版本匹配安装。**
 
 独立视口差分渲染，提供图片输入、划选回看、任务与 Plan 面板、行内审批和 Danger Guard 看门狗。
 
@@ -26,15 +26,15 @@ Agent 运行时、模型选择、会话、权限、Jobs 服务与持久化由 Ha
 
 项目参考了 Claude Code 的交互习惯与终端美学，采用备用屏幕与视口差分渲染，支持滚轮回看、鼠标划选和复制。退出备用屏幕后，会把当前已载入的会话内容写回终端历史，方便继续查看。
 
-> 📌 **版本说明**：试用新版适配请按[本地开发安装](#本地开发安装)安装当前源码，并使用 DSH `v0.2.1-rc.2` 启动。下方 npm 安装命令保留已发布版本的配套组合。
+> 📌 **版本说明**：下方安装命令固定使用已验证的 DSH `v0.2.1-rc.5` 与 TUI `v0.2.18` 组合；从源码运行可参考[本地开发安装](#本地开发安装)。
 
 ## 快速开始
 
 需要 Node.js `22.19+`（22.x）或 `24.2+`，以及支持 ANSI 256 色的终端。用 `tui` profile 安装并启动：
 
 ```sh
-npx --yes @deepseek-ai/dsh@0.2.0-rc.2 plugin --profile tui add dsh-omc-tui@0.2.17
-npx --yes @deepseek-ai/dsh@0.2.0-rc.2 --profile tui
+npx --yes @deepseek-ai/dsh@0.2.1-rc.5 plugin --profile tui add dsh-omc-tui@0.2.18
+npx --yes @deepseek-ai/dsh@0.2.1-rc.5 --profile tui
 ```
 
 首次启动后，按 DSH 的提示配置模型提供方和 API Key。其他安装方式见[安装和启动](#安装和启动)。
@@ -118,7 +118,7 @@ DeepSeek-V41-Flash（模型 ID `deepseek-flash`）现为上游默认模型，支
 ## 环境要求
 
 - Node.js `22.19+`（22.x）或 `24.2+`
-- 当前源码：[`@deepseek-ai/dsh@0.2.1-rc.2`](https://www.npmjs.com/package/@deepseek-ai/dsh)（预发布版本，需显式指定）；已发布 TUI `0.2.17` 使用 DSH `0.2.0-rc.2`
+- DeepSeek Harness `0.2.1-rc.2`～`rc.5`，推荐 [`@deepseek-ai/dsh@0.2.1-rc.5`](https://www.npmjs.com/package/@deepseek-ai/dsh)（预发布版本，需显式指定）
 - 支持 ANSI 256 色的终端
 - 图片显示建议使用 iTerm2 或支持 Kitty Graphics 的终端
 
@@ -129,8 +129,8 @@ DeepSeek-V41-Flash（模型 ID `deepseek-flash`）现为上游默认模型，支
 从 npm 安装 `dsh-omc-tui` 到 `tui` profile（直接分发构建产物，无需 Git 依赖构建授权）：
 
 ```sh
-npx --yes @deepseek-ai/dsh@0.2.0-rc.2 plugin --profile tui add dsh-omc-tui@0.2.17
-npx --yes @deepseek-ai/dsh@0.2.0-rc.2 --profile tui
+npx --yes @deepseek-ai/dsh@0.2.1-rc.5 plugin --profile tui add dsh-omc-tui@0.2.18
+npx --yes @deepseek-ai/dsh@0.2.1-rc.5 --profile tui
 ```
 
 要从源码试用，请先检出本仓库，再按[本地开发安装](#本地开发安装)中的命令安装。
@@ -165,8 +165,8 @@ omc
 
 ```sh
 export DSH_HOME=/private/tmp/dsh-tui-dev
-npx --yes @deepseek-ai/dsh@0.2.1-rc.2 plugin --profile tui add /absolute/path/to/dsh-omc-tui
-npx --yes @deepseek-ai/dsh@0.2.1-rc.2 --profile tui
+npx --yes @deepseek-ai/dsh@0.2.1-rc.5 plugin --profile tui add /absolute/path/to/dsh-omc-tui
+npx --yes @deepseek-ai/dsh@0.2.1-rc.5 --profile tui
 ```
 
 ## 常用快捷键
@@ -213,7 +213,7 @@ npx --yes @deepseek-ai/dsh@0.2.1-rc.2 --profile tui
 
 其他命令和快捷键可以在 TUI 中通过 `?`、`/help` 或 `Ctrl+P` 查看。
 
-回答进行中按 Enter 发送新问题时，默认等待当前回合结束，输入框上方显示待处理消息。`/queue` 面板使用 ↑↓ 选择，Enter 插入，`w` 或 Esc 关闭并保留等待状态，`x` 取消；本次终端提交的消息还可按 `e` 取回原文及图片继续编辑。插入通过 Harness 的 `steer()` 在下一个处理节点生效，不会立即终止正在输出的内容；消息被移出原等待队列，避免下一轮重复执行。队列内容来自 Harness 官方 Inbox，开始处理后从列表消失。这项改进目前在开发分支，尚未包含在 `v0.2.17` 中。
+回答进行中按 Enter 发送新问题时，默认等待当前回合结束，输入框上方显示待处理消息。`/queue` 面板使用 ↑↓ 选择，Enter 插入，`w` 或 Esc 关闭并保留等待状态，`x` 取消；本次终端提交的消息还可按 `e` 取回原文及图片继续编辑。插入通过 Harness 的 `steer()` 在下一个处理节点生效，不会立即终止正在输出的内容；消息被移出原等待队列，避免下一轮重复执行。队列内容来自 Harness 官方 Inbox，开始处理后从列表消失。此交互包含在 `v0.2.18` 中。
 
 `/resume` 列表不按时间截断，也不限制为最近 50 条；显示当前目录中已持久化、有标题的非活跃主会话，没有标题的新会话和子会话不显示。列表先读取标题缓存，只为未缓存项批量查询标题；选择后才恢复完整会话数据。长历史首屏只排版最近 200 条事件，滚到顶部时按需载入更早内容。进程内列表缓存保留 5 分钟，每次打开都会核对官方活跃会话状态；当前 TUI 切换会话后及时更新，其他进程新增或删除的记录可能在缓存到期后才显示。恢复 preset 使用最后一次持久化选择，兼容其他客户端对空会话的预设修改。
 
@@ -223,7 +223,7 @@ npx --yes @deepseek-ai/dsh@0.2.1-rc.2 --profile tui
 
 `workspace-write` 允许修改会话工作目录内的文件；目录外的修改等操作仍可能申请 `danger-full-access`。审批应以实际申请的权限为准：第一项仅允许本次操作，后续新操作可能再次询问；第二项将申请的档位通过 Harness 官方 API 保存到发起请求的会话。`danger-full-access` 会关闭该会话的沙箱限制和审批询问，请根据所需范围选择。
 
-开发分支已修正审批面板将 `danger-full-access` 错标为 `workspace-write`、第二项写入错误档位的问题，并对已排队的沙箱提权请求重新核对官方会话权限。独立的工具或浏览器审批不会因 `workspace-write` 而自动放行。此修复尚未包含在已发布的 `v0.2.17` 中。
+`v0.2.18` 已修正审批面板将 `danger-full-access` 错标为 `workspace-write`、第二项写入错误档位的问题，并对已排队的沙箱提权请求重新核对官方会话权限。独立的工具或浏览器审批不会因 `workspace-write` 而自动放行。
 
 ### Reasoning effort
 

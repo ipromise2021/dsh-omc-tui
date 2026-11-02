@@ -50,12 +50,18 @@ export function handleLocalCommand(app, commandName, line = '') {
       if (!title) {
         app.log('error', 'usage: /rename <new title>', '/rename')
       } else {
-        if (app.agent?.session) {
-          // The durable session/title event is the one official write path;
-          // DSH v0.1.5 sessionQuery exposes title reads only.
-          app.agent.session.append('session/title', { title })
+        const session = app.agent?.session
+        const titles = app.agent?.ctx?.get?.('sessionTitle') ?? app.ctx?.get?.('sessionTitle') ?? app.ctx?.sessionTitle
+        if (!session || typeof titles?.rename !== 'function') {
+          app.log('error', 'session title service is unavailable', '/rename')
+          break
         }
-        app.log('ok', `session renamed to: ${title}`, '/rename')
+        try {
+          const accepted = titles.rename(session, title)
+          app.log('ok', `session renamed to: ${accepted.title}`, '/rename')
+        } catch (error) {
+          app.log('error', error instanceof Error ? error.message : String(error), '/rename')
+        }
       }
       break
     }

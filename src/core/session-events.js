@@ -24,6 +24,22 @@ export function currentWorkingDirectory(agent) {
   return (session && service?.get?.(session)) ?? session?.header?.cwd ?? process.cwd()
 }
 
+/** Read the live TUI choice, then the session's recorded route, then its initial route. */
+export function currentModelSelection(agent, override) {
+  const header = agent?.session?.requestHeader?.()
+  const recorded = header?.config
+  const selection = override ?? (recorded?.provider && recorded?.model ? recorded : agent?.options)
+  if (!selection?.provider || !selection?.model) return undefined
+  const effort = selection === recorded && header.adapterDefaults?.reasoningEffort === true
+    ? undefined
+    : selection.reasoningEffort
+  return {
+    provider: selection.provider,
+    model: selection.model,
+    ...(effort !== undefined ? { reasoningEffort: effort } : {})
+  }
+}
+
 /**
  * Read the paired tool-call id from a tool/call or tool/result event across
  * Harness releases. DSH v0.1.5 moved the result correlation from the

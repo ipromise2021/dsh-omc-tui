@@ -4,6 +4,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TuiApp } from '../src/index.js'
+import { handleStatus } from '../src/commands/status.js'
+import { handleLocalCommand } from '../src/commands/registry.js'
+import { handleBtw } from '../src/commands/btw.js'
 
 // The immutable header keeps the original project after working_directory cd.
 // File references and relative exports must use the official effective directory.
@@ -120,4 +123,152 @@ await TuiApp.prototype.openProviderPanel.call(providerApp)
 assert.equal(providerApp.providerPanel.providers[0].hasKey, true, 'saved credentials must be shown as configured')
 assert.equal(process.env[credentialRef], undefined, 'credential presence checks must not materialize secrets')
 
-console.log('✓ Harness directory and credential compatibility passed')
+// A resumed session can use a different model from the saved default. Route
+// images and effort changes using that session's last official request header.
+const sessionSelection = { provider: 'session-provider', model: 'session-vision', reasoningEffort: 'high' }
+const defaultSelection = { provider: 'default-provider', model: 'default-text', reasoningEffort: 'low' }
+const queriedModels = []
+const savedSelections = []
+let imageMessage
+let statusText
+const modelApp = {
+  agent: {
+    status: 'idle',
+    session: { requestHeader: () => ({ config: sessionSelection }), events: [] },
+    followup(message) { imageMessage = message }
+  },
+  ctx: {
+    agentDefaultModel: {
+      currentSelection: () => defaultSelection,
+      saveSelection: async (selection) => { savedSelections.push(selection) }
+    }
+  },
+  llmService: {
+    async resolveModelInfo(provider, model) {
+      queriedModels.push({ provider, model })
+      return {
+        inputModalities: model === 'session-vision' ? ['text', 'image'] : ['text'],
+        reasoning: { efforts: [{ id: 'high' }] }
+      }
+    }
+  },
+  imageAttachments: new Map(),
+  pendingImages: [],
+  expandFileReferences: async (text) => ({ text, missing: [] }),
+  persistImageDrafts: async () => [{ ref: { attachmentId: 'resumed-image', mediaType: 'image/png' } }],
+  reasoningMetadata: async (provider, model) => {
+    queriedModels.push({ provider, model })
+    return { entries: [{ id: 'high' }], capability: 'selectable' }
+  },
+  currentEffort() { return TuiApp.prototype.currentEffort.call(this) },
+  planModeService: () => undefined,
+  scheduleRender() {},
+  log(_level, text) { statusText = text }
+}
+const modelHandlers = new Map()
+modelApp.agent.ctx = { on(event, handler) { modelHandlers.set(event, handler); return () => modelHandlers.delete(event) } }
+const removeModelOverride = TuiApp.prototype.createRequestOverride.call(modelApp, modelApp.agent)
+const requestHandler = modelHandlers.get('agent/request')
+const resumedRequest = await requestHandler({}, async () => ({ ...defaultSelection, messages: [] }))
+assert.equal(resumedRequest.provider, sessionSelection.provider, 'the next request must retain the restored provider')
+assert.equal(resumedRequest.model, sessionSelection.model, 'the next request must retain the restored model')
+assert.equal(resumedRequest.reasoningEffort, 'high', 'the next request must retain the explicitly selected effort')
+queriedModels.length = 0
+await TuiApp.prototype.submitUserMessage.call(modelApp, 'inspect the resumed image', [], [{ data: Buffer.from('image') }])
+assert.deepEqual(queriedModels[0], { provider: sessionSelection.provider, model: sessionSelection.model }, 'image capability checks must use the resumed model')
+assert.equal(imageMessage.content[0].type, 'image', 'a resumed vision model must receive the native image')
+await TuiApp.prototype.chooseEffort.call(modelApp, 'high')
+assert.deepEqual(savedSelections, [sessionSelection], 'effort changes must preserve the resumed provider/model')
+handleStatus(modelApp)
+assert.match(statusText, /Model\|session-provider\/session-vision/, 'status must describe the active session rather than new-session defaults')
+
+// A live /model override takes precedence over the previous request header.
+modelApp.activeModel = { provider: 'override-provider', model: 'override-text' }
+modelApp.reasoningEffort = undefined
+await TuiApp.prototype.submitUserMessage.call(modelApp, 'inspect after switching', [], [{ data: Buffer.from('image') }])
+assert.deepEqual(queriedModels.at(-1), modelApp.activeModel)
+assert.equal(imageMessage.content[0].type, 'text', 'a selected text model must use the image notice')
+assert.equal(modelApp.currentEffort(), 'provider', 'clearing effort on a model switch must not inherit the old request effort')
+
+modelApp.activeModel = undefined
+modelApp.agent.session.requestHeader = () => ({ config: { provider: 'session-provider', model: 'session-text' } })
+assert.equal(modelApp.currentEffort(), 'provider', 'a resumed provider default must not inherit the global effort')
+
+modelApp.agent.session.requestHeader = () => ({ config: sessionSelection, adapterDefaults: { reasoningEffort: true } })
+assert.equal(modelApp.currentEffort(), 'provider', 'an adapter-defaulted effort must remain a provider default after resume')
+const defaultedRequest = await requestHandler({}, async () => ({ ...defaultSelection, messages: [] }))
+assert.equal('reasoningEffort' in defaultedRequest, false, 'the adapter must resolve its default again instead of pinning the historical value')
+
+// Prompt variables and the next request must use the same captured choice.
+modelApp.agent.session.requestHeader = () => ({ config: sessionSelection })
+const assemblyHandler = modelHandlers.get('system-prompt/assemble')
+assert.equal(typeof assemblyHandler, 'function', 'model overrides must also update the assembled prompt')
+const assembly = await assemblyHandler({}, {}, async () => ({ variables: { ...defaultSelection, other: 'retained' } }))
+assert.equal(assembly.variables.model, sessionSelection.model)
+assert.equal(assembly.variables.provider, sessionSelection.provider)
+assert.equal(assembly.variables.other, 'retained')
+modelApp.activeModel = { provider: 'next-provider', model: 'next-model' }
+const capturedRequest = await requestHandler({}, async () => ({ ...defaultSelection, messages: [] }))
+assert.equal(capturedRequest.model, sessionSelection.model, 'a concurrent switch must not change the route after prompt assembly')
+assert.equal(capturedRequest.reasoningEffort, 'high', 'a concurrent switch must not change the captured effort')
+await assemblyHandler({}, {}, async () => ({ variables: {} }))
+const nextRequest = await requestHandler({}, async () => ({ ...defaultSelection, messages: [] }))
+assert.equal(nextRequest.model, 'next-model', 'the next assembly must pick up the new selection')
+assert.equal('reasoningEffort' in nextRequest, false)
+removeModelOverride()
+assert.equal(modelHandlers.size, 0, 'disposing a session must remove both model listeners')
+
+// A side query or optional suggestion can start before the main Agent records
+// another request. Its current effort must win over the historical header.
+for (const sidecar of ['btw', 'suggestion']) {
+  for (const state of [
+    { activeModel: { provider: 'mock', model: 'mock-v2' }, reasoningEffort: 'high', expected: 'high' },
+    { activeModel: undefined, reasoningEffort: 'off', expected: 'off' },
+    { activeModel: { provider: 'mock', model: 'mock-text' }, reasoningEffort: undefined, expected: undefined }
+  ]) {
+    let options
+    const controller = new AbortController()
+    const app = {
+      ...state,
+      agent: { session: { id: 'sidecar-main', requestHeader: () => ({ config: { provider: 'mock', model: 'mock-v2', reasoningEffort: 'high' } }) } },
+      ctx: { agents: { async create(value) { options = value; throw new Error('stop after capturing the selection') } } },
+      promptSuggestion: { requestId: 1, controller },
+      appendLocalOutput() {},
+      scheduleRender() {},
+      log() {}
+    }
+    if (sidecar === 'btw') await handleBtw(app, '/btw inspect the selection')
+    else await TuiApp.prototype.generatePromptSuggestion.call(app, 1, controller)
+    const expected = state.activeModel ?? { provider: 'mock', model: 'mock-v2' }
+    assert.deepEqual(options.agentOptions, {
+      ...expected,
+      ...(state.expected !== undefined ? { reasoningEffort: state.expected } : {})
+    }, `${sidecar} must use the current effort, including a cleared provider default`)
+  }
+}
+
+// The title service owns required event fields and pins manual titles against
+// in-flight automatic generation. A bare { title } event cannot be replayed.
+const titleLogs = []
+const renameSession = { append() { throw new Error('rename must use the official title service') } }
+const renameApp = {
+  agent: { session: renameSession },
+  ctx: { sessionTitle: { rename(session, title) {
+    assert.equal(session, renameSession)
+    assert.equal(title, 'my session')
+    return { title: 'My session' }
+  } } },
+  scheduleRender() {},
+  log(level, text) { titleLogs.push({ level, text }) }
+}
+handleLocalCommand(renameApp, 'rename', '/rename my session')
+assert.deepEqual(titleLogs, [{ level: 'ok', text: 'session renamed to: My session' }])
+renameApp.ctx.sessionTitle.rename = () => { throw new Error('title write failed') }
+handleLocalCommand(renameApp, 'rename', '/rename retry')
+assert.deepEqual(titleLogs.at(-1), { level: 'error', text: 'title write failed' })
+renameApp.ctx.sessionTitle = undefined
+handleLocalCommand(renameApp, 'rename', '/rename unavailable')
+assert.equal(titleLogs.at(-1).level, 'error')
+assert.match(titleLogs.at(-1).text, /title service.*unavailable/)
+
+console.log('✓ Harness directory, credential and resumed-model compatibility passed')

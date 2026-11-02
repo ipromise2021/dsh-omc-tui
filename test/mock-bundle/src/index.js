@@ -36,7 +36,8 @@ class MockAdapter {
   listModels() {
     return Promise.resolve([
       { provider: 'mock', id: 'mock-v1', name: 'Mock V1', description: 'local echo provider for tests', inputModalities: ['text', 'image'] },
-      { provider: 'mock', id: 'mock-v2', name: 'Mock V2', description: 'second mock model for live-switch tests', inputModalities: ['text', 'image'] }
+      { provider: 'mock', id: 'mock-v2', name: 'Mock V2', description: 'second mock model for live-switch tests', inputModalities: ['text', 'image'] },
+      { provider: 'mock', id: 'mock-text', name: 'Mock Text', description: 'text-only model for image routing tests', inputModalities: ['text'] }
     ])
   }
 
@@ -46,9 +47,9 @@ class MockAdapter {
       id: model,
       name: model === 'mock-v2' ? 'Mock V2' : 'Mock V1',
       context: { contextWindow: CONTEXT_WINDOW },
-      inputModalities: ['text', 'image'],
+      inputModalities: model === 'mock-text' ? ['text'] : ['text', 'image'],
       defaultMaxTokens: 8192,
-      reasoning: {
+      reasoning: model === 'mock-text' ? undefined : {
         efforts: [
           { id: 'off', name: 'Off' },
           { id: 'high', name: 'High' },
@@ -71,6 +72,26 @@ class MockAdapter {
     const wantsTools = (options.tools?.length ?? 0) > 0
     const queuePrompt = messages.findLast((message) => message.role === 'user' && message.source?.kind === 'user')
       ?.content.filter((block) => block.type === 'text').map((block) => block.text).join('\n') ?? ''
+    if (queuePrompt.includes('smoke-probe ')) {
+      const probe = queuePrompt.match(/smoke-probe ([\w-]+)/)?.[1]
+      const latest = messages.findLast((message) => message.role === 'user' && message.source?.kind === 'user')
+      const images = latest?.content.filter((block) => block.type === 'image').length ?? 0
+      const identity = messages.some((message) => message.content?.some((block) => block.type === 'text'
+        && block.text.includes(`powered by the ${options.model} model`)))
+      const text = [
+        `smoke-result:${probe}`,
+        `model=${options.model}`,
+        `effort=${options.reasoningEffort ?? 'provider'}`,
+        `images=${images}`,
+        `notice=${queuePrompt.includes('[Image attachment ')}`,
+        `identity=${identity}`
+      ].join('\n')
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0 } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
     if (queuePrompt.startsWith('queue-test ')) {
       const start = `Queue reply: ${queuePrompt}\n`
       const done = `Queue done: ${queuePrompt}`

@@ -11,7 +11,7 @@ import { ImageParser, formatImageBytes, pngDimensions, jpegDimensions, imageDime
 import { registerVisionRouter } from './vision-router.js'
 import { registerBrowserLease } from './browser-lease.js'
 import { createDangerGuard } from './core/danger-guard.js'
-import { currentAgentPreset, currentPermissionPreset, currentWorkingDirectory, sessionEvents, toolResultError, toolResultFailure } from './core/session-events.js'
+import { currentAgentPreset, currentModelSelection, currentPermissionPreset, currentWorkingDirectory, sessionEvents, toolResultError, toolResultFailure } from './core/session-events.js'
 import {
   THEMES,
   defaultTheme,
@@ -695,7 +695,7 @@ export class TuiApp {
       const createOptions = {
         sessionId: `session-${randomUUID()}`,
         meta: { cwd: process.cwd(), agentPreset: requestedPreset },
-        agentOptions: { provider: selection.provider, model: selection.model },
+        agentOptions: { ...selection },
         setup: async (agentCtx, agent) => {
           await this.ctx.agentPresets.mount(agentCtx, currentAgentPreset(agent.session, requestedPreset))
           skillOverrideDisposers = registerTuiSkillOverrides(agentCtx, this.preferences?.disabledSkills ?? DEFAULT_DISABLED_SKILLS)
@@ -729,7 +729,7 @@ export class TuiApp {
       this.agent = agent
       this.skillOverrideDisposers = skillOverrideDisposers ?? new Map()
       this.presetName = this.ctx.agentPresets.composedPreset(agent.ctx) ?? (isResumed ? resumeRecord?.header.agentPreset : requestedPreset)
-      this.reasoningEffort = selection.reasoningEffort
+      this.reasoningEffort = (isResumed ? currentModelSelection(agent) : selection)?.reasoningEffort
       this.attachRequestOverride(agent)
       this.dangerGuardDispose = await this.createDangerGuardDisposer(agent)
       const initialEvents = sessionEvents(agent.session)
@@ -1399,10 +1399,26 @@ export class TuiApp {
   }
 
   createRequestOverride(agent) {
-    return agent.ctx.on('agent/request', async (_payload, next) => {
+    let assembledSelection
+    const disposeAssembly = agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+      const selected = currentModelSelection(agent, this.activeModel)
+      const selection = selected && {
+        ...selected,
+        ...(this.reasoningEffort !== undefined ? { reasoningEffort: this.reasoningEffort } : {})
+      }
+      const assembled = await next()
+      assembledSelection = selection
+      if (!selection) return assembled
+      return { ...assembled, variables: { ...assembled.variables, provider: selection.provider, model: selection.model } }
+    })
+    const disposeRequest = agent.ctx.on('agent/request', async (_payload, next) => {
       const request = await next()
       let result = request
-      if (this.activeModel) result = { ...result, provider: this.activeModel.provider, model: this.activeModel.model }
+      const selection = assembledSelection ?? currentModelSelection(agent, this.activeModel)
+      if (selection) {
+        const { reasoningEffort: _inheritedEffort, ...controls } = result
+        result = { ...controls, ...selection }
+      }
 
       const provider = result?.provider ?? this.ctx.agentDefaultModel?.currentSelection?.()?.provider ?? ''
       const model = result?.model ?? this.ctx.agentDefaultModel?.currentSelection?.()?.model ?? ''
@@ -1412,20 +1428,24 @@ export class TuiApp {
       } catch {}
 
       const advertisedEfforts = modelInfo?.reasoning?.efforts
-      const requestedEffort = this.reasoningEffort ?? result?.reasoningEffort
+      const requestedEffort = assembledSelection ? assembledSelection.reasoningEffort : this.reasoningEffort ?? result?.reasoningEffort
       const supportsRequestedEffort = requestedEffort !== undefined
         && Array.isArray(advertisedEfforts)
         && advertisedEfforts.some((effort) => String(effort.id).toLowerCase() === String(requestedEffort).toLowerCase())
 
-      if ((modelInfo && !supportsRequestedEffort) || (!modelInfo && this.activeModel)) {
+      if ((modelInfo && !supportsRequestedEffort) || (!modelInfo && selection)) {
         const { reasoningEffort: _staleEffort, ...withoutReasoningEffort } = result
         result = withoutReasoningEffort
-      } else if (modelInfo && this.reasoningEffort !== undefined) {
-        result = { ...result, reasoningEffort: this.reasoningEffort }
+      } else if (modelInfo && requestedEffort !== undefined) {
+        result = { ...result, reasoningEffort: requestedEffort }
       }
 
       return result
     })
+    return () => {
+      disposeAssembly()
+      disposeRequest()
+    }
   }
 
   attachRequestOverride(agent) {
@@ -1469,7 +1489,7 @@ export class TuiApp {
       elapsedSec,
       phrase: this.activityPhrase(),
       message: this.message,
-      model: this.activeModel?.model ?? this.agent?.options?.model,
+      model: currentModelSelection(this.agent, this.activeModel)?.model,
       time: this.reasoningAt || this.currentTurnReasoning?.time || this.turnStartTime || Date.now()
     }
   }
@@ -1499,7 +1519,7 @@ export class TuiApp {
     const contentWidth = Math.max(20, columns - 2)
     const cwd = currentWorkingDirectory(this.agent)
     const workspace = truncateWidth(safe(cwd), Math.max(24, contentWidth - 24))
-    const selection = this.ctx.agentDefaultModel?.currentSelection?.() ?? { provider: 'deepseek-official', model: 'deepseek-flash' }
+    const selection = currentModelSelection(this.agent, this.activeModel) ?? this.ctx.agentDefaultModel?.currentSelection?.() ?? { provider: 'deepseek-official', model: 'deepseek-flash' }
     const model = truncateWidth(`${selection.provider}/${selection.model}`, Math.max(20, contentWidth - 28))
     const welcome = this.historyStartIndex > 0
       ? [`  ${ANSI.dim}↑ scroll up to load earlier history${ANSI.reset}`, '']
@@ -1509,7 +1529,7 @@ export class TuiApp {
       expandedKeys: this.expandedKeys,
       skills: this.skills.filter((skill) => skill.enabled !== false),
       reasoningBlocks: this.reasoningBlocks,
-      activeModel: this.activeModel,
+      activeModel: currentModelSelection(this.agent, this.activeModel),
       defaultModel: this.agent?.options?.model || '',
       ANSI,
       focusedBlockKey: this.focusedBlockKey,
@@ -1532,7 +1552,7 @@ export class TuiApp {
     const suppressTurnHeader = hasTurnHeaderInCurrentTurn(this.baseTranscriptDocument)
     return projectTranscript([], columns, {
       expandedKeys: this.expandedKeys,
-      activeModel: this.activeModel,
+      activeModel: currentModelSelection(this.agent, this.activeModel),
       defaultModel: this.agent?.options?.model || '',
       ANSI,
       activeStream: this.activeStreamPayload(),
@@ -1628,7 +1648,7 @@ export class TuiApp {
       this.turnHeaderCommitted = true
       this.streamHeaderCommitted = true
       this.commitUnprintedEvents()
-      const modelName = this.activeModel?.model ?? this.agent?.options?.model ?? ''
+      const modelName = currentModelSelection(this.agent, this.activeModel)?.model ?? ''
       const headerLines = [
         `${ANSI.blueSoft}DSH  ${ANSI.muted}${modelName} · ${formatTime(Date.now())}${ANSI.reset}`,
         '',
@@ -1781,7 +1801,7 @@ export class TuiApp {
       if (!this.turnHeaderCommitted && !this.screenRenderer?.isAltScreen) {
         this.turnHeaderCommitted = true
         this.streamHeaderCommitted = true
-        const modelName = this.activeModel?.model ?? this.agent?.options?.model ?? ''
+        const modelName = currentModelSelection(this.agent, this.activeModel)?.model ?? ''
         const headerLines = [
           `${ANSI.blueSoft}DSH  ${ANSI.muted}${modelName} · ${formatTime(Date.now())}${ANSI.reset}`,
           ''
@@ -2064,7 +2084,7 @@ export class TuiApp {
 
   async generatePromptSuggestion(requestId, controller) {
     if (controller.signal.aborted || requestId !== this.promptSuggestion?.requestId) return
-    const selection = this.activeModel ?? this.ctx.agentDefaultModel?.currentSelection?.()
+    const selection = currentModelSelection(this.agent, this.activeModel) ?? this.ctx.agentDefaultModel?.currentSelection?.()
     if (!selection?.provider || !selection?.model) return
     const sessionId = `suggestion-${randomUUID()}`
     let tempAgent
@@ -2077,7 +2097,7 @@ export class TuiApp {
       const created = await this.ctx.agents.create({
         sessionId,
         meta: { cwd: currentWorkingDirectory(this.agent), ephemeral: true, origin: 'subagent', parentSession: this.agent.session.id },
-        agentOptions: { provider: selection.provider, model: selection.model },
+        agentOptions: { ...selection, ...(this.reasoningEffort !== undefined ? { reasoningEffort: this.reasoningEffort } : {}) },
         setup(agentCtx) {
           agentCtx.tools?.restrict?.({ allow: [] })
           agentCtx.tools?.guard?.(() => 'prompt suggestions cannot call tools')
@@ -3355,7 +3375,7 @@ export class TuiApp {
       }
 
       // Check if current LLM model adapter supports native vision content blocks ONLY when images are attached
-      const selection = this.activeModel ?? this.ctx?.agentDefaultModel?.currentSelection?.()
+      const selection = currentModelSelection(this.agent, this.activeModel) ?? this.ctx?.agentDefaultModel?.currentSelection?.()
       const knownEntries = typeof this.getModelCatalog === 'function'
         ? await this.getModelCatalog()
         : (this.cachedModelEntries ?? [])
@@ -3656,7 +3676,7 @@ export class TuiApp {
   }
 
   async openEffortPicker() {
-    const liveModel = this.activeModel ?? this.ctx.agentDefaultModel.currentSelection()
+    const liveModel = currentModelSelection(this.agent, this.activeModel) ?? this.ctx.agentDefaultModel.currentSelection()
     const metadata = await this.reasoningMetadata(liveModel.provider, liveModel.model)
     const variants = metadata.entries
     if (variants.length === 0) {
@@ -4154,7 +4174,7 @@ export class TuiApp {
         this.scheduleRender()
         return
       }
-      const current = this.ctx.agentDefaultModel?.currentSelection?.() ?? {}
+      const current = currentModelSelection(this.agent, this.activeModel) ?? this.ctx.agentDefaultModel?.currentSelection?.() ?? {}
       let selected = allEntries.findIndex((entry) => entry.provider === current.provider && entry.model === current.model)
       if (selected === -1) selected = 0
       this.modelPicker = { allEntries, entries: allEntries, selected, query: '' }
@@ -4216,7 +4236,7 @@ export class TuiApp {
       if (configured !== 'not configured') options.add(configured)
       try {
         const catalog = await this.getModelCatalog(true)
-        const selection = this.activeModel ?? this.ctx.agentDefaultModel?.currentSelection?.()
+        const selection = currentModelSelection(this.agent, this.activeModel) ?? this.ctx.agentDefaultModel?.currentSelection?.()
         const selected = catalog.find((model) => model.provider === selection?.provider && model.model === selection?.model)
         if (selected && Array.isArray(selected.inputModalities) && selected.inputModalities.includes('image')) {
           options.add(`${selected.provider}/${selected.model}`)
@@ -4297,7 +4317,7 @@ export class TuiApp {
   }
 
   async chooseEffort(effort) {
-    const selection = this.activeModel ?? this.ctx.agentDefaultModel.currentSelection()
+    const selection = currentModelSelection(this.agent, this.activeModel) ?? this.ctx.agentDefaultModel.currentSelection()
     try {
       const metadata = await this.reasoningMetadata(selection.provider, selection.model)
       const chosen = metadata.entries.find((entry) => entry.id.toLowerCase() === String(effort).toLowerCase())?.id
@@ -5266,7 +5286,7 @@ export class TuiApp {
       const { agent, dispose } = await this.ctx.agents.create({
         sessionId: `session-${randomUUID()}`,
         meta: { cwd: process.cwd(), agentPreset: id },
-        agentOptions: { provider: selection.provider, model: selection.model },
+        agentOptions: { ...selection },
         setup: async (agentCtx) => {
           await this.ctx.agentPresets.mount(agentCtx, id)
           skillOverrideDisposers = registerTuiSkillOverrides(agentCtx, this.preferences?.disabledSkills ?? DEFAULT_DISABLED_SKILLS)
@@ -6053,7 +6073,8 @@ export class TuiApp {
   }
 
   currentEffort() {
-    const effort = this.reasoningEffort ?? this.agent?.session?.requestHeader?.()?.config?.reasoningEffort ?? this.ctx?.agentDefaultModel?.currentSelection?.()?.reasoningEffort
+    const selection = currentModelSelection(this.agent, this.activeModel) ?? this.ctx?.agentDefaultModel?.currentSelection?.()
+    const effort = this.activeModel ? this.reasoningEffort : this.reasoningEffort ?? selection?.reasoningEffort
     return !effort || String(effort).toLowerCase() === 'default' ? 'provider' : String(effort)
   }
 
@@ -6263,7 +6284,7 @@ export class TuiApp {
       const resumeAt = performance.now()
       const { agent, dispose } = await this.ctx.agents.resume({
         resumeSessionId: record.header.id,
-        agentOptions: { provider: selection.provider, model: selection.model },
+        agentOptions: { ...selection },
         setup: async (agentCtx, agent) => {
           // Harness has already loaded the durable events before setup. A blank
           // session may have selected another preset after its frozen header
@@ -6278,7 +6299,7 @@ export class TuiApp {
       candidate = { agent, dispose }
       candidateSkillOverrides = skillOverrideDisposers ?? new Map()
       const candidatePresetName = this.ctx.agentPresets.composedPreset(agent.ctx) ?? requestedPreset
-      const candidateReasoningEffort = agent.session.requestHeader()?.config.reasoningEffort ?? selection.reasoningEffort
+      const candidateReasoningEffort = currentModelSelection(agent)?.reasoningEffort
       this.resumePhase?.('agents-resume', resumeAt)
       const foldAt = performance.now()
       const candidateEvents = sessionEvents(agent.session)
@@ -8155,7 +8176,7 @@ export class TuiApp {
       expandedKeys: this.expandedKeys,
       skills: this.skills.filter((skill) => skill.enabled !== false),
       reasoningBlocks: this.reasoningBlocks,
-      activeModel: this.activeModel,
+      activeModel: currentModelSelection(this.agent, this.activeModel),
       defaultModel: this.agent?.options?.model ?? '',
       allSessionEvents: this.agent?.session ? sessionEvents(this.agent.session) : events,
       ANSI
@@ -8282,8 +8303,8 @@ export class TuiApp {
       ]
     }
     const density = options.density ?? this.preferences?.statusline ?? 'detailed'
-    const selection = this.agent?.options
-    const liveModel = this.activeModel?.model ?? selection?.model ?? 'deepseek'
+    const selection = currentModelSelection(this.agent, this.activeModel)
+    const liveModel = selection?.model ?? 'deepseek'
     const cwdName = basename(currentWorkingDirectory(this.agent)) || currentWorkingDirectory(this.agent)
     const planState = this.planModeService()?.get?.(this.agent) ?? { active: false, pending: undefined }
     const planActive = planState.pending ?? planState.active
@@ -8770,7 +8791,7 @@ export class TuiApp {
     }
     if (this.settingsPicker) return renderSettingsPicker(this.settingsPicker, this.preferences, ANSI)
     if (this.effortPicker) return renderEffortPicker(this.effortPicker, ANSI)
-    if (this.modelPicker) return renderModelPicker(this.modelPicker, this.ctx.agentDefaultModel?.currentSelection?.(), capacity, columns, ANSI)
+    if (this.modelPicker) return renderModelPicker(this.modelPicker, currentModelSelection(this.agent, this.activeModel) ?? this.ctx.agentDefaultModel?.currentSelection?.(), capacity, columns, ANSI)
     if (this.variantPicker) return renderVariantPicker(this.variantPicker, this.reasoningEffort ?? 'high', ANSI)
     if (this.providerPanel) {
       const { view } = this.providerPanel
@@ -8778,7 +8799,7 @@ export class TuiApp {
       if (view === 'form') return renderProviderForm(this.providerPanel, columns, ANSI)
       if (view === 'discover') return renderDiscoverModelsModal(this.providerPanel, capacity, columns, ANSI)
       if (view === 'delete-confirm') return renderDeleteConfirmModal(this.providerPanel, ANSI)
-      return renderProviderList(this.providerPanel, this.ctx.agentDefaultModel?.currentSelection?.(), capacity, columns, ANSI)
+      return renderProviderList(this.providerPanel, currentModelSelection(this.agent, this.activeModel) ?? this.ctx.agentDefaultModel?.currentSelection?.(), capacity, columns, ANSI)
     }
     if (this.picker) return renderSessionPicker(this.picker, capacity, columns, ANSI)
     return []
