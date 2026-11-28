@@ -9,10 +9,12 @@ import { handleLocalCommand } from '../src/commands/registry.js'
 const runtimeRequire = createRequire(resolve(process.env.DSH_RUNTIME_DIR ?? '.', 'package.json'))
 const { Context } = await import(runtimeRequire.resolve('@deepseek-ai/cordis'))
 const { default: SystemPrompt, renderPrompt } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-system-prompt'))
+const { default: SessionProjections } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-session-projection'))
 const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
 const personaPrefix = patch.match(/personaPrefix: >-\n\s+([^\n]+)/)[1]
 const ctx = new Context()
 try {
+  await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt, { personaPrefix })
   // Sidecars do not mount a preset persona; these are the variables registered
   // by the current agent-loop. Current directory comes from working-directory.
@@ -39,6 +41,7 @@ console.log('✓ Harness Session request-header route and provider-default effor
 
 const modelCtx = new Context()
 try {
+  await modelCtx.plugin(SessionProjections)
   await modelCtx.plugin(SystemPrompt, { personaPrefix })
   modelCtx.systemPrompt.variable('provider', () => 'initial-provider')
   modelCtx.systemPrompt.variable('model', () => 'initial-model')
@@ -55,12 +58,13 @@ try {
 }
 console.log('✓ Harness prompt assembly uses the resumed model identity')
 
-const { default: SessionProjections } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-session-projection'))
+const { default: AgentRegistry, AgentModel, modelSelectionProjectionDefinition } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-agent'))
 const { default: SessionTitle, foldSessionTitle } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-session-title'))
 const titleCtx = new Context()
 try {
   await titleCtx.plugin(SessionStore)
   await titleCtx.plugin(SessionProjections)
+  await titleCtx.plugin(AgentRegistry)
   await titleCtx.plugin(SessionTitle, { fallbackMaxWords: 12, fallbackMaxBytes: 128, maxTitleBytes: 256 })
   const live = titleCtx.sessions.create('tui-rename-compatibility')
   const renameLogs = []
@@ -76,6 +80,34 @@ try {
   assert.equal(title.title, 'pinned smoke title')
   assert.deepEqual(title.messageSeqs, [])
   assert.deepEqual(title.source, { kind: 'user' })
+
+  if (AgentModel) {
+    // Exercise the TUI against the published selection projection, including
+    // an unrequested pending choice that must survive a session replay.
+    const projection = await titleCtx.sessionProjections.register(modelSelectionProjectionDefinition)
+    const selectedSession = titleCtx.sessions.create('tui-official-model-selection')
+    const model = new AgentModel(() => projection.stateOf(selectedSession), selectedSession,
+      { provider: 'mock', model: 'mock-v1', reasoningEffort: 'high' })
+    const app = {
+      agent: { session: selectedSession, model },
+      ctx: { agentDefaultModel: { async saveSelection() {} } },
+      reasoningEffort: 'high',
+      reasoningMetadata: async () => ({ entries: [{ id: 'low' }, { id: 'high' }] }),
+      scheduleRender() {}, log() {}
+    }
+    await TuiApp.prototype.chooseEffort.call(app, 'low')
+    assert.deepEqual(currentModelSelection(app.agent), { provider: 'mock', model: 'mock-v1', reasoningEffort: 'low' })
+    app.modelPicker = { entries: [{ provider: 'mock', model: 'mock-text' }], selected: 0 }
+    app.reasoningMetadata = async () => ({ entries: [] })
+    await TuiApp.prototype.chooseModel.call(app)
+    assert.deepEqual(model.current(), { provider: 'mock', model: 'mock-text' })
+    const replay = Session.create('tui-official-model-replay', JSON.parse(JSON.stringify(selectedSession.snapshotEvents())))
+    const restored = new AgentModel(() => projection.stateOf(replay), replay,
+      { provider: 'mock', model: 'wrong-default', reasoningEffort: 'high' })
+    assert.deepEqual(currentModelSelection({ model: restored, session: replay }), { provider: 'mock', model: 'mock-text' })
+    assert.equal(TuiApp.prototype.currentEffort.call({ agent: { model: restored }, reasoningEffort: 'high' }), 'provider')
+    console.log('✓ Harness official pending model/effort selection and cleared-effort replay passed')
+  }
 } finally {
   await titleCtx.fiber.dispose()
 }

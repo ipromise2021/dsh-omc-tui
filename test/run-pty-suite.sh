@@ -30,11 +30,9 @@ else
 fi
 
 export DSH_HOME="$test_home"
-python3 test/pty-e2e.py
-python3 test/pty-features.py
-python3 test/pty-file.py
-python3 test/pty-image.py
-python3 test/pty-interaction.py
-python3 test/pty-queue.py
-python3 test/pty-resume.py
-python3 test/pty-model-resume.py
+output_dir="${DSH_TEST_OUTPUT_DIR:-$test_home/pty-logs}"
+mkdir -p "$output_dir"
+for scenario in e2e features file image interaction queue resume model-resume; do
+  printf 'PTY: %s\n' "$scenario"
+  python3 "test/pty-$scenario.py" "$output_dir/$scenario.log"
+done

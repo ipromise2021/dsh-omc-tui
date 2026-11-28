@@ -1399,6 +1399,9 @@ export class TuiApp {
   }
 
   createRequestOverride(agent) {
+    // New Harness versions fix the route before prompt assembly and reject
+    // changes in agent/request. Their Agent owns the session selection.
+    if (typeof agent.model?.select === 'function') return () => {}
     let assembledSelection
     const disposeAssembly = agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
       const selected = currentModelSelection(agent, this.activeModel)
@@ -1912,6 +1915,7 @@ export class TuiApp {
         this.presetName = event.data.agentPreset
         break
       case 'working-directory/change':
+      case 'workspace-root/change':
         this.filePicker = undefined
         this.currentFileQuery = undefined
         void this.refreshSkills?.()
@@ -2097,7 +2101,7 @@ export class TuiApp {
       const created = await this.ctx.agents.create({
         sessionId,
         meta: { cwd: currentWorkingDirectory(this.agent), ephemeral: true, origin: 'subagent', parentSession: this.agent.session.id },
-        agentOptions: { ...selection, ...(this.reasoningEffort !== undefined ? { reasoningEffort: this.reasoningEffort } : {}) },
+        agentOptions: { ...selection, ...(typeof this.agent.model?.current !== 'function' && this.reasoningEffort !== undefined ? { reasoningEffort: this.reasoningEffort } : {}) },
         setup(agentCtx) {
           agentCtx.tools?.restrict?.({ allow: [] })
           agentCtx.tools?.guard?.(() => 'prompt suggestions cannot call tools')
@@ -3688,7 +3692,8 @@ export class TuiApp {
       }
       return
     }
-    let sel = variants.findIndex((v) => v.id.toLowerCase() === (this.reasoningEffort ?? metadata.defaultEffort ?? 'high').toLowerCase())
+    const effort = typeof this.agent?.model?.current === 'function' ? liveModel.reasoningEffort : this.reasoningEffort
+    let sel = variants.findIndex((v) => v.id.toLowerCase() === (effort ?? metadata.defaultEffort ?? 'high').toLowerCase())
     if (sel === -1) sel = 0
     this.variantPicker = {
       provider: liveModel.provider,
@@ -4262,6 +4267,7 @@ export class TuiApp {
       const variants = metadata.entries
       if (variants.length === 0) {
         await this.ctx.agentDefaultModel.saveSelection({ provider: entry.provider, model: entry.model })
+        this.agent?.model?.select?.({ provider: entry.provider, model: entry.model })
         this.activeModel = { provider: entry.provider, model: entry.model }
         this.reasoningEffort = undefined
         this.log('ok', `${entry.provider}/${entry.model} (active now · new sessions default)`, '/model')
@@ -4269,7 +4275,9 @@ export class TuiApp {
         this.scheduleRender()
         return
       }
-      const requestedEffort = this.reasoningEffort
+      const requestedEffort = typeof this.agent?.model?.current === 'function'
+        ? currentModelSelection(this.agent)?.reasoningEffort
+        : this.reasoningEffort
       const supported = requestedEffort && variants.some((variant) => variant.id.toLowerCase() === requestedEffort.toLowerCase())
       const effectiveEffort = supported ? requestedEffort : metadata.defaultEffort ?? variants[0]?.id
       await this.ctx.agentDefaultModel.saveSelection({
@@ -4277,6 +4285,7 @@ export class TuiApp {
         model: entry.model,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {})
       })
+      this.agent?.model?.select?.({ provider: entry.provider, model: entry.model, ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}) })
       this.activeModel = { provider: entry.provider, model: entry.model }
       if (effectiveEffort) this.reasoningEffort = effectiveEffort
       this.log('ok', `${entry.provider}/${entry.model} (active now · new sessions default)`, '/model')
@@ -4306,6 +4315,7 @@ export class TuiApp {
         model: picker.model,
         reasoningEffort: chosen
       })
+      this.agent?.model?.select?.({ provider: picker.provider, model: picker.model, reasoningEffort: chosen })
       this.variantPicker = undefined
       this.activeModel = { provider: picker.provider, model: picker.model }
       this.reasoningEffort = chosen
@@ -4336,6 +4346,7 @@ export class TuiApp {
         model: selection.model,
         reasoningEffort: chosen
       })
+      this.agent?.model?.select?.({ provider: selection.provider, model: selection.model, reasoningEffort: chosen })
       this.effortPicker = undefined
       this.reasoningEffort = chosen
       this.log('ok', `${this.reasoningEffort} (new sessions default)`, '/effort')
@@ -6074,7 +6085,9 @@ export class TuiApp {
 
   currentEffort() {
     const selection = currentModelSelection(this.agent, this.activeModel) ?? this.ctx?.agentDefaultModel?.currentSelection?.()
-    const effort = this.activeModel ? this.reasoningEffort : this.reasoningEffort ?? selection?.reasoningEffort
+    const effort = typeof this.agent?.model?.current === 'function'
+      ? selection?.reasoningEffort
+      : this.activeModel ? this.reasoningEffort : this.reasoningEffort ?? selection?.reasoningEffort
     return !effort || String(effort).toLowerCase() === 'default' ? 'provider' : String(effort)
   }
 

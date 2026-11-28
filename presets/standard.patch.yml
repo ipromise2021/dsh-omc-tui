@@ -88,12 +88,15 @@
                 name: '@deepseek-ai/dsh-tool-subagent-control'
               - id: tool-subagent-list-agents
                 name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
+                disabled: !!js (() => { try { process.getBuiltinModule('node:module').createRequire(process.getBuiltinModule('node:fs').realpathSync(process.argv[1])).resolve('@deepseek-ai/dsh-tool-subagent-control/list-agents'); return false } catch { return true } })()
               - id: tool-subagent
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: spawn
                   toolName: subagent
                   modelSelectionSettings: true
+                  modelSelection: true
+                  modelDiscovery: true
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:

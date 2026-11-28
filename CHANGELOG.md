@@ -4,6 +4,25 @@
 
 ---
 
+## 未发布 · 2026-11-28
+
+- **Harness `0.2.3-alpha.2`**：新增 DSH alpha 与 Cordis `4.2.0-alpha.1` peer 范围；alpha.2 运行环境遵循官方 `^24.22.3 || >=26.13.1`。
+- **工作区目录刷新**：监听新的 `workspace-root/change`，使 Host 切换目录后同步刷新技能、Git、文件候选和 Shell 历史；保留旧版事件支持。
+- **工具错误诊断**：兼容执行结果 `error.info` 的结构化错误码/名称，同时保留 durable 事件的扁平错误字段及原始详情。
+- **真实运行回归**：独立 SystemPrompt 测试组合先挂载 Session projection；四 preset 目录检查适配新版单一 `cordis_inspect` 工具名，继续检查旧版兼容和重复注册。实际验证范围见 `HARNESS_COMPATIBILITY.md`。
+- **发布状态**：源码安装默认推荐 DSH `0.2.2-rc.5`，保留 alpha.2 兼容；本轮改动未发布，npm 的 `0.2.18` 不包含这些改动。
+
+---
+
+## 未发布 · 2026-11-14
+
+- **DSH `0.2.2-rc.3` 适配**：peer 范围加入新版 rc；模型与 effort 通过官方 `agent.model.current/select` 读取和持久化，新版停止覆盖 `agent/request` 路由。状态栏、effort 选择器与旁路 Agent 服从官方 pending selection，避免本地旧 effort 覆盖已清除或更新的选择。
+- **preset 兼容**：按导出能力检测旧 `list-agents` 插件；完整 preset 开启新版子 Agent 模型选择和发现，保留旧版配置；移除新版已拒绝的根 `tools.mode`，继承 `DSH_TOOLS_MODE` 不再阻止启动。
+- **运行与 PTY 回归**：新增真实 `AgentModel` / Session projection 的 pending 选择与 effort 清除重放；PTY 覆盖实际 PTC 程序执行、四 preset 工具目录及未请求的选择恢复。完整套件按测试环境保存独立日志，便于核对版本和失败原因。实际验证范围见 `HARNESS_COMPATIBILITY.md`。
+- **发布状态**：版本号仍为 `0.2.18`，本次改动尚未发布；npm 安装示例继续固定旧版已发布组合，新版需使用源码。
+
+---
+
 ## v0.2.18 · 2026-11-02
 
 - **旁路 effort 一致性**：发版前独立代码审查发现，恢复后修改 effort、主请求尚未更新历史时，`/btw` 和提示建议可能使用旧档位。两处临时 Agent 现在显式继承终端当前 effort；补齐两种旁路各三种状态回归，独立复核通过。

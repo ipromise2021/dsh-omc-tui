@@ -72,6 +72,31 @@ class MockAdapter {
     const wantsTools = (options.tools?.length ?? 0) > 0
     const queuePrompt = messages.findLast((message) => message.role === 'user' && message.source?.kind === 'user')
       ?.content.filter((block) => block.type === 'text').map((block) => block.text).join('\n') ?? ''
+    if (queuePrompt === 'smoke-tools') {
+      const text = [...(options.tools ?? []).map((tool) => `catalog-tool:${tool.name}`), 'catalog-end'].join('\n')
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    if (queuePrompt === 'smoke-ptc') {
+      if (!this.awaitingToolResult) {
+        const args = JSON.stringify({ code: 'console.log("PTC_RUNTIME_OK_482")', description: 'Verify PTC runtime execution' })
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id: 'ptc-smoke-1', name: 'run_code', argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'ptc-smoke-1', name: 'run_code', arguments: args } }
+        this.awaitingToolResult = true
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      } else {
+        this.awaitingToolResult = false
+        const toolResult = messages.findLast((message) => message.role === 'tool')
+        const text = JSON.stringify(toolResult?.content ?? '').includes('PTC_RUNTIME_OK_482') ? 'PTC_PASS' : 'PTC_FAIL'
+        yield { type: 'text-delta', index: 0, text }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
+      return
+    }
     if (queuePrompt.includes('smoke-probe ')) {
       const probe = queuePrompt.match(/smoke-probe ([\w-]+)/)?.[1]
       const latest = messages.findLast((message) => message.role === 'user' && message.source?.kind === 'user')
@@ -84,7 +109,8 @@ class MockAdapter {
         `effort=${options.reasoningEffort ?? 'provider'}`,
         `images=${images}`,
         `notice=${queuePrompt.includes('[Image attachment ')}`,
-        `identity=${identity}`
+        `identity=${identity}`,
+        `tools=${(options.tools ?? []).map((tool) => tool.name).join(',')}`
       ].join('\n')
       yield { type: 'text-delta', index: 0, text }
       yield { type: 'block-end', index: 0, block: { type: 'text', text } }

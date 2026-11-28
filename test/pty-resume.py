@@ -92,6 +92,15 @@ for number, preset in ((3, "minimal"), (4, "cordis"), (1, "standard"), (2, "ptc"
         drain(0.4)
 snapshot("after-preset")
 
+# Execute an actual PTC program after mounting the PTC preset.
+send("smoke-ptc\r")
+if not wait_for("PTC_PASS", 30):
+    snapshot("ptc-failure")
+    with open(OUT, "w") as f:
+        f.write("".join(log))
+    raise AssertionError("PTC program did not complete successfully")
+snapshot("ptc-execution")
+
 # /compact (real harness command, agent idle)
 send("/compact\r")
 wait_for("compact", 10)

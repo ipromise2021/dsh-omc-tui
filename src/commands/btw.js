@@ -48,7 +48,7 @@ export async function handleBtw(app, line) {
         origin: 'subagent',
         delegationDepth: (app.agent?.session?.header?.delegationDepth ?? 0) + 1
       },
-      agentOptions: { ...selection, ...(app.reasoningEffort !== undefined ? { reasoningEffort: app.reasoningEffort } : {}) },
+      agentOptions: { ...selection, ...(typeof app.agent?.model?.current !== 'function' && app.reasoningEffort !== undefined ? { reasoningEffort: app.reasoningEffort } : {}) },
       setup(agentCtx) {
         agentCtx.tools?.restrict?.({ allow: [] })
         agentCtx.tools?.guard?.(() => 'side query ephemeral agent cannot call tools')

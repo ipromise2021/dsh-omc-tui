@@ -7,6 +7,59 @@ import { TuiApp } from '../src/index.js'
 import { handleStatus } from '../src/commands/status.js'
 import { handleLocalCommand } from '../src/commands/registry.js'
 import { handleBtw } from '../src/commands/btw.js'
+import { currentModelSelection, toolResultError } from '../src/core/session-events.js'
+
+assert.deepEqual(toolResultError({ error: {
+  message: 'Workspace access denied', info: { name: 'FilesystemError', code: 'EACCES' }
+} }), { code: 'EACCES', detail: 'Workspace access denied' },
+'structured Harness error identity must remain visible in tool diagnostics')
+
+// New Harness sessions own a durable selection that can be newer than the last request.
+assert.deepEqual(currentModelSelection({
+  model: { current: () => ({ provider: 'mock', model: 'selected', reasoningEffort: 'low' }) },
+  session: { requestHeader: () => ({ config: { provider: 'mock', model: 'previous' } }) }
+}), { provider: 'mock', model: 'selected', reasoningEffort: 'low' })
+
+let officialSelection = { provider: 'mock', model: 'selected' }
+const officialHandlers = new Map()
+const officialAgent = {
+  model: { current: () => officialSelection, select: (value) => { officialSelection = value } },
+  ctx: { on(name, fn) { officialHandlers.set(name, fn); return () => officialHandlers.delete(name) } }
+}
+const officialApp = {
+  agent: officialAgent,
+  ctx: { agentDefaultModel: { saveSelection: async () => {} } },
+  reasoningMetadata: async () => ({ entries: [{ id: 'high' }] }),
+  scheduleRender() {}, log() {}
+}
+await TuiApp.prototype.chooseEffort.call(officialApp, 'high')
+assert.equal(officialSelection.reasoningEffort, 'high', 'effort selection must update the official session model')
+const disposeOfficial = TuiApp.prototype.createRequestOverride.call(officialApp, officialAgent)
+assert.equal(officialHandlers.has('agent/request'), false, 'new Harness must own request routing')
+disposeOfficial()
+
+// Official selections can change independently of the TUI's legacy cache.
+for (const selection of [
+  { provider: 'mock', model: 'selected', reasoningEffort: 'low' },
+  { provider: 'mock', model: 'selected' }
+]) {
+  const app = { agent: { model: { current: () => selection } }, reasoningEffort: 'high' }
+  assert.equal(TuiApp.prototype.currentEffort.call(app), selection.reasoningEffort ?? 'provider',
+    'the HUD must project the official pending effort instead of a stale local choice')
+  for (const sidecar of ['btw', 'suggestion']) {
+    let options
+    const controller = new AbortController()
+    Object.assign(app, {
+      ctx: { agents: { async create(value) { options = value; throw new Error('selection captured') } } },
+      promptSuggestion: { requestId: 1, controller },
+      appendLocalOutput() {}, scheduleRender() {}, log() {}
+    })
+    app.agent.session = { id: 'official-main' }
+    if (sidecar === 'btw') await handleBtw(app, '/btw inspect official selection')
+    else await TuiApp.prototype.generatePromptSuggestion.call(app, 1, controller)
+    assert.deepEqual(options.agentOptions, selection, `${sidecar} must inherit the official pending selection`)
+  }
+}
 
 // The immutable header keeps the original project after working_directory cd.
 // File references and relative exports must use the official effective directory.
@@ -52,6 +105,17 @@ try {
     scheduleRender() {}
   }, session, { type: 'working-directory/change', data: { cwd: current } })
   assert.deepEqual(refreshes, ['skills', { force: true }, 'history'])
+
+  refreshes = []
+  TuiApp.prototype.onSessionEvent.call({
+    agent,
+    refreshSkills: () => refreshes.push('skills'),
+    refreshGitStatus: (options) => refreshes.push(options),
+    loadShellHistory: () => refreshes.push('history'),
+    scheduleRender() {}
+  }, session, { type: 'workspace-root/change', data: { cwd: current } })
+  assert.deepEqual(refreshes, ['skills', { force: true }, 'history'],
+    'Host workspace changes must refresh directory-bound UI just like legacy directory events')
 
   let finishOldSkills
   const skillsApp = {

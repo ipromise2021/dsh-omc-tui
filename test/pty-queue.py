@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real Harness queue controls with an isolated, local mock Provider."""
-import fcntl, glob, os, pty, re, select, shutil, signal, struct, termios, time
+import fcntl, glob, os, pty, re, select, shutil, signal, struct, sys, termios, time
 
 assert os.environ.get('DSH_HOME'), 'Set DSH_HOME to an isolated mock profile'
 dsh = os.environ.get('DSH_BIN') or shutil.which('dsh')
@@ -98,7 +98,7 @@ try:
     assert pid is None, 'TUI did not exit'
     print('✓ real Harness PTY queue: waiting, steering once, cancellation and durable history passed')
 finally:
-    with open('/private/tmp/dsh-tui-pty-queue.log', 'wb') as handle:
+    with open(sys.argv[1] if len(sys.argv) > 1 else '/private/tmp/dsh-tui-pty-queue.log', 'wb') as handle:
         handle.write(output)
     if pid:
         os.kill(pid, signal.SIGKILL)

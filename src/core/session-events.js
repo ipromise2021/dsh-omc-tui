@@ -24,11 +24,11 @@ export function currentWorkingDirectory(agent) {
   return (session && service?.get?.(session)) ?? session?.header?.cwd ?? process.cwd()
 }
 
-/** Read the live TUI choice, then the session's recorded route, then its initial route. */
+/** Prefer the official pending selection; older Harness uses the TUI override or request header. */
 export function currentModelSelection(agent, override) {
   const header = agent?.session?.requestHeader?.()
   const recorded = header?.config
-  const selection = override ?? (recorded?.provider && recorded?.model ? recorded : agent?.options)
+  const selection = agent?.model?.current?.() ?? override ?? (recorded?.provider && recorded?.model ? recorded : agent?.options)
   if (!selection?.provider || !selection?.model) return undefined
   const effort = selection === recorded && header.adapterDefaults?.reasoningEffort === true
     ? undefined
@@ -64,7 +64,7 @@ export function toolResultError(data) {
   if (typeof error === 'string') return { code: 'error', detail: error }
   if (error && typeof error === 'object') {
     return {
-      code: error.code ?? error.name ?? 'error',
+      code: error.info?.code ?? error.code ?? error.info?.name ?? error.name ?? 'error',
       detail: error.reason ?? error.message
     }
   }

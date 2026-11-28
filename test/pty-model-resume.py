@@ -8,6 +8,7 @@ import select
 import shutil
 import signal
 import struct
+import subprocess
 import sys
 import termios
 import time
@@ -16,6 +17,8 @@ from pathlib import Path
 assert os.environ.get('DSH_HOME'), 'DSH_HOME must select an isolated mock Profile'
 DSH = os.environ.get('DSH_BIN') or shutil.which('dsh')
 assert DSH, 'DSH_BIN must select the target Harness runtime'
+version = subprocess.check_output([DSH, '--version'], text=True).strip()
+has_pending_selection = tuple(map(int, version.split('-')[0].split('.'))) >= (0, 2, 2)
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else '/tmp/dsh-tui-model-resume.log')
 PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 TITLE = 'model-resume-smoke-target'
@@ -153,7 +156,53 @@ try:
     terminal.model('mock-v1')
     terminal.command('/effort off', 'off (new sessions default)')
     terminal.exit()
-    print('✓ model resume smoke: model/effort switch, /resume, -c, native images, text fallback, prompt identity and /btw effort')
+    terminal.close()
+    terminal = None
+    # Durable pending choices were introduced in 0.2.2. Older Harness resumes
+    # the last request route; the TUI must not invent a model/selection event.
+    if has_pending_selection:
+        terminal = Terminal('-c')
+        terminal.wait('dsh-tui-mock-ready', timeout=40)
+        terminal.wait('type a message', timeout=40)
+        terminal.command('/status', 'mock/mock-v1')
+        terminal.probe('pending-resume', 'mock-v1', 'off')
+        terminal.exit()
+        terminal.close()
+        terminal = None
+        print('✓ pending model/effort selection survives -c before another request')
+    print('✓ model resume smoke: model/effort switch, /resume, -c, images, prompt identity and /btw effort')
+
+    # Verify schemas actually exposed to the model, rather than only checking
+    # that the blank-session preset picker reports a successful switch.
+    for number, preset in ((3, 'minimal'), (4, 'cordis'), (1, 'standard'), (2, 'ptc')):
+        terminal = Terminal()
+        terminal.wait('type a message', timeout=40)
+        terminal.wait('dsh-tui-mock-ready')
+        terminal.command('/preset', 'AGENT PRESETS')
+        terminal.send(str(number))
+        terminal.drain(0.3)
+        start = len(terminal.output)
+        terminal.send('\r')
+        terminal.wait('agent preset · ' + preset, start)
+        start = terminal.command('smoke-tools', 'catalog-end')
+        clean = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', terminal.output[start:]).decode('utf-8', 'replace')
+        tools = set(re.findall(r'catalog-tool:([\w-]+)', clean))
+        assert tools, preset + ' exposed no tools'
+        if preset == 'minimal':
+            assert {'bash', 'read_image'} <= tools, 'minimal lost its shell/image tools: ' + repr(tools)
+            assert not ({'read', 'write', 'edit', 'subagent', 'subagent_fork', 'list_subagent_models',
+                         'todo_write', 'web_fetch', 'create_team'} & tools), 'minimal inherited full tools: ' + repr(tools)
+        elif preset == 'ptc':
+            assert tools == {'run_code'}, 'PTC must expose its executor transport: ' + repr(tools)
+        elif preset == 'cordis':
+            assert 'subagent' in tools, 'cordis lost delegation: ' + repr(tools)
+            assert len({'cordis_inspect', 'cordis_inspect_query'} & tools) == 1, 'cordis inspection tool missing or duplicated: ' + repr(tools)
+        else:
+            assert {'bash', 'subagent'} <= tools, 'standard lost its native tools: ' + repr(tools)
+        terminal.exit()
+        terminal.close()
+        terminal = None
+    print('✓ preset tool catalogs: minimal isolation, standard/cordis native tools and PTC executor')
 finally:
     if terminal:
         terminal.close()

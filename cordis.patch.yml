@@ -11,10 +11,6 @@
     personaPrefix: >-
       You are a coding agent powered by the {{model}} model.
 
-- id: tools
-  config:
-    mode: !!js process.env.DSH_TOOLS_MODE
-
 # Agent-facing tools and prompt sections are supplied by the selected preset.
 # Keeping the base copies disabled prevents a minimal preset from inheriting
 # the full standard catalog through the host layer.

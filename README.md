@@ -9,7 +9,8 @@
 
 **DeepSeek Harness 的终端原生 TUI**
 
-> **TUI `v0.2.18` 适配 DeepSeek Harness `v0.2.1-rc.2`～`rc.5`，推荐使用已验证的 `rc.5`；暂不支持 `v0.2.2-alpha.2`。**
+> **当前源码推荐 DSH `v0.2.2-rc.5`（Node.js `24.9+`），并兼容 `v0.2.2-rc.3`、`v0.2.3-alpha.2`；尚未发布到 npm。alpha.2 需要 Node.js `^24.22.3 || >=26.13.1`。验证范围见[兼容性契约](HARNESS_COMPATIBILITY.md)。**
+> **npm 已发布的 TUI `v0.2.18` 适配 DSH `v0.2.1-rc.2`～`rc.5`，推荐 `rc.5`；新版适配请使用当前源码。**
 > **TUI `v0.2.17` 配套 DSH `v0.2.0-rc.2`，请按版本匹配安装。**
 
 独立视口差分渲染，提供图片输入、划选回看、任务与 Plan 面板、行内审批和 Danger Guard 看门狗。
@@ -117,8 +118,8 @@ DeepSeek-V41-Flash（模型 ID `deepseek-flash`）现为上游默认模型，支
 
 ## 环境要求
 
-- Node.js `22.19+`（22.x）或 `24.2+`
-- DeepSeek Harness `0.2.1-rc.2`～`rc.5`，推荐 [`@deepseek-ai/dsh@0.2.1-rc.5`](https://www.npmjs.com/package/@deepseek-ai/dsh)（预发布版本，需显式指定）
+- Node.js `22.19+`（22.x）或 `24.2+`；DSH `0.2.2` rc 要求 `24.9+`，`0.2.3-alpha.2` 要求 `^24.22.3 || >=26.13.1`
+- 已发布组合：DSH `0.2.1-rc.2`～`rc.5` + TUI `0.2.18`；当前源码另支持 DSH `0.2.2-rc.3` / `rc.5`、`0.2.3-alpha.2`（预发布版本，需显式指定）
 - 支持 ANSI 256 色的终端
 - 图片显示建议使用 iTerm2 或支持 Kitty Graphics 的终端
 
@@ -165,8 +166,8 @@ omc
 
 ```sh
 export DSH_HOME=/private/tmp/dsh-tui-dev
-npx --yes @deepseek-ai/dsh@0.2.1-rc.5 plugin --profile tui add /absolute/path/to/dsh-omc-tui
-npx --yes @deepseek-ai/dsh@0.2.1-rc.5 --profile tui
+npx --yes @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile tui add /absolute/path/to/dsh-omc-tui
+npx --yes @deepseek-ai/dsh@0.2.2-rc.5 --profile tui
 ```
 
 ## 常用快捷键
@@ -288,6 +289,8 @@ npm run verify
 ```sh
 DSH_TEST_FIXTURE_HOME=/path/to/dsh-home npm run test:pty
 ```
+
+可通过 `DSH_BIN` 指定目标 Harness，通过 `DSH_TEST_OUTPUT_DIR` 保留八组场景日志；临时测试 Home 会在结束后清理。夹具准备与验证边界见[兼容性契约](HARNESS_COMPATIBILITY.md#发布前检查)。
 
 ## 安全看门狗 (Danger Guard) 与安全边界
 
