@@ -9,7 +9,7 @@
     "test:pty": "sh test/run-pty-suite.sh",
     "benchmark:transcript": "node scripts/benchmark-transcript.mjs",
     "render-assets": "node scripts/render-tui-scenes.mjs",
-    "test:harness": "node test/harness-runtime.test.mjs"
+    "test:harness": "node test/harness-runtime.test.mjs && node test/harness-jobs-questions.test.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.2.0"

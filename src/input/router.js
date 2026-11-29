@@ -367,8 +367,8 @@ export class InputRouter {
           return
         }
 
-        // 2-byte Alt/Option key combinations: \x1bb, \x1bf, \x1bd, \x1b\x7f, \x1b\x08, etc.
-        const altMatch = tail.match(/^(\x1b[\x20-\x7e\x7f\x08])/)
+        // 2-byte Alt/Option combinations, including Backspace and Enter.
+        const altMatch = tail.match(/^(\x1b[\x20-\x7e\x7f\x08\r])/)
         if (altMatch) {
           const seq = altMatch[1]
           this.app?.handleToken?.(seq)

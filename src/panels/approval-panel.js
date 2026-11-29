@@ -1,4 +1,4 @@
-import { safe, shorten, truncateWidth } from '../renderer/ansi.js'
+import { safe, shorten, truncateWidth, truncateAnsi, widthOf } from '../renderer/ansi.js'
 import { ANSI as defaultAnsi } from '../renderer/themes.js'
 
 /** The target is part of Harness's canonical sandbox approval audit reason. */
@@ -6,7 +6,7 @@ export function approvalSandboxMode(request) {
   return /^escalate sandbox to (workspace-write|danger-full-access):/.exec(request?.reason?.trim() ?? '')?.[1]
 }
 
-export function renderInlineApproval(pendingApproval, approvalChoice = 0, approvalDiffLines, columns, ANSI = defaultAnsi) {
+export function renderInlineApproval(pendingApproval, approvalChoice = 0, approvalDiffLines, columns, ANSI = defaultAnsi, maxRows = Infinity) {
   if (!pendingApproval) return []
   const request = pendingApproval.request || {}
   const selectedIndex = typeof approvalChoice === 'number'
@@ -54,6 +54,8 @@ export function renderInlineApproval(pendingApproval, approvalChoice = 0, approv
     if (reason) lines.push(`  ${ANSI.dim}${safe(reason)}${ANSI.reset}`)
   }
 
+  const contextRows = [...lines]
+
   // 2. Diff payload (if any)
   const diffItems = typeof approvalDiffLines === 'function'
     ? approvalDiffLines(request, columns - 4)
@@ -79,7 +81,8 @@ export function renderInlineApproval(pendingApproval, approvalChoice = 0, approv
   } else {
     promptText = `Allow ${safe(toolName)}?`
   }
-  lines.push(`  ${ANSI.ink}${ANSI.bold}${promptText}${ANSI.reset}`)
+  const promptRow = `  ${ANSI.ink}${ANSI.bold}${promptText}${ANSI.reset}`
+  lines.push(promptRow)
 
   // 4. 3 Clean Claude Code English options
   let opt1Label = '1. Yes, allow this operation once'
@@ -89,20 +92,54 @@ export function renderInlineApproval(pendingApproval, approvalChoice = 0, approv
   if (isEscalate) opt2Label = `2. Yes, use ${sandboxMode} for this session (shift+tab)`
 
   const optionLabels = [opt1Label, opt2Label, opt3Label]
+  const compactLabels = [
+    '1. Allow once',
+    isEscalate ? `2. Session: ${sandboxMode}` : '2. workspace-write + allow once',
+    '3. Deny'
+  ]
+  const optionRows = []
 
   for (let i = 0; i < optionLabels.length; i++) {
     const isSelected = selectedIndex === i
+    const label = widthOf(optionLabels[i]) > columns - 4 ? compactLabels[i] : optionLabels[i]
     if (isSelected) {
       const color = i === 2 ? ANSI.coral : ANSI.blue
-      lines.push(`  ${color}❯ ${optionLabels[i]}${ANSI.reset}`)
+      optionRows.push(`  ${color}❯ ${label}${ANSI.reset}`)
     } else {
-      lines.push(`    ${ANSI.dim}${optionLabels[i]}${ANSI.reset}`)
+      optionRows.push(`    ${ANSI.dim}${label}${ANSI.reset}`)
     }
   }
+  lines.push(...optionRows)
 
   // 5. Clean footer hint
   lines.push('')
-  lines.push(`  ${ANSI.muted}Esc to cancel · Tab / ↑↓ to navigate · Enter to confirm · 1/2/3 or y/n quick keys${ANSI.reset}`)
+  const hintRow = `  ${ANSI.muted}Esc to cancel · Tab / ↑↓ to navigate · Enter to confirm · 1/2/3 or y/n quick keys${ANSI.reset}`
+  lines.push(hintRow)
 
-  return lines
+  if (lines.length <= maxRows) return lines.map(line => truncateAnsi(line, columns))
+
+  // Controls take precedence over the preview when the terminal is short.
+  // Keep both ends of a cropped diff so removals and additions remain visible.
+  const contextCount = Math.min(contextRows.length, Math.max(0, maxRows - optionRows.length))
+  const context = contextRows.slice(0, contextCount)
+  if (contextCount === 1 && contextRows.length > 1 && (isEdit || isCmd)) {
+    context[0] = `${context[0]} · ${contextRows[1].trimStart()}`
+  }
+  if (sandboxMode === 'danger-full-access' && contextCount === 2) context[1] = contextRows.at(-1)
+  let remaining = Math.max(0, maxRows - context.length - optionRows.length)
+  const question = remaining > 0 ? [promptRow] : []
+  remaining -= question.length
+  const hint = remaining > 0 ? [hintRow] : []
+  remaining -= hint.length
+  let preview = diffItems.slice(0, remaining).map(line => `  ${line}`)
+  if (diffItems.length > remaining && remaining > 0) {
+    const head = Math.floor((remaining - 1) / 2)
+    const tail = remaining - 1 - head
+    preview = [
+      ...diffItems.slice(0, head).map(line => `  ${line}`),
+      `  ${ANSI.muted}… ${diffItems.length - head - tail} more diff lines${ANSI.reset}`,
+      ...(tail > 0 ? diffItems.slice(-tail).map(line => `  ${line}`) : [])
+    ]
+  }
+  return [...context, ...preview, ...question, ...optionRows, ...hint].map(line => truncateAnsi(line, columns))
 }

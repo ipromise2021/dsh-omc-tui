@@ -1,7 +1,37 @@
 import assert from 'node:assert/strict'
 import { projectTranscript, formatEvents, mergeTranscriptDocuments, hasTurnHeaderInCurrentTurn } from '../src/renderer/transcript.js'
 import { groupActivitySpans, summarizeToolCall, todoPlanFromRunCode } from '../src/renderer/activity.js'
-import { widthOf, visibleOf } from '../src/renderer/ansi.js'
+import { widthOf, visibleOf, wrapWithSpans } from '../src/renderer/ansi.js'
+import { ANSI, THEMES } from '../src/renderer/themes.js'
+
+{
+  const reply = { seq: 4, time: 1000, type: 'assistant/message', data: { message: {
+    content: [{ type: 'text', text: '**Completed** reply with a long line of text. '.repeat(4) }]
+  } } }
+  const markdownCache = new WeakMap()
+  const first = projectTranscript([reply], 80, { markdownCache })
+  const cached = markdownCache.get(reply)
+  assert.ok(cached, 'completed reply layout is cached by event')
+  assert.deepEqual(projectTranscript([reply], 80, { markdownCache }), first)
+  assert.equal(markdownCache.get(reply), cached, 'unchanged layout reuses the cached reply')
+  const palette = { ...ANSI, ...THEMES.mono }
+  for (const [columns, theme] of [[40, ANSI], [40, palette]]) {
+    assert.deepEqual(projectTranscript([reply], columns, { ANSI: theme, markdownCache }),
+      projectTranscript([reply], columns, { ANSI: theme }), 'cached layout follows width and theme')
+  }
+}
+
+// A word break can consume much less than the width scanned on the first row.
+{
+  const input = '你好吗 ghijklmnopqrs'
+  const { lines, spans } = wrapWithSpans(input, 10)
+  assert.deepEqual(lines, ['你好吗', 'ghijklmnop', 'qrs'])
+  assert.deepEqual(spans.map(({ sourceStart, sourceEnd }) => input.slice(sourceStart, sourceEnd)), lines)
+  const transcript = projectTranscript([
+    { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: `${'a'.repeat(49)} ${'b'.repeat(98)}` }] } }
+  ], 80)
+  assert.ok(transcript.rows.every((row) => widthOf(visibleOf(row)) <= 80), 'Wrapped prompt card must fit the viewport width')
+}
 
 // 1. Single tool call grouping and collapsible state
 const singleToolEvents = [

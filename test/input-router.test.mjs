@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { InputRouter } from '../src/input/router.js'
+import { TuiApp } from '../src/index.js'
 
 let mouseEvents = []
 let pasteEvents = []
@@ -60,6 +61,28 @@ assert.equal(tokenEvents.length, 0, 'Focus sequences must be silently ignored')
 router.processInput('\x1b[200~const a = 123;\x1b[201~')
 assert.deepEqual(pasteEvents, ['const a = 123;'])
 
+// Pasting into a masked form field must leave the ordinary composer draft alone.
+{
+  const app = Object.assign(Object.create(TuiApp.prototype), {
+    input: 'existing draft',
+    cursor: 14,
+    providerPanel: {
+      view: 'form',
+      formField: 3,
+      formDraft: { api: 'openai', apiKey: '', models: [] }
+    },
+    scheduleRender() {}
+  })
+  const formRouter = new InputRouter({ app })
+  formRouter.processInput('\t\x1b[200~mock-form-value\r\n\x1b[201~')
+  assert.equal(app.providerPanel.formDraft.apiKey, 'mock-form-value', 'Paste should fill the focused API Key')
+  assert.equal(app.input, 'existing draft', 'Pasted form value must stay out of the composer')
+  formRouter.processInput('\t\x1b[200~a\x1b[201~')
+  assert.deepEqual(app.providerPanel.formDraft.models, [], 'Paste cannot invoke a model-list shortcut')
+  assert.equal(app.input, 'existing draft')
+  formRouter.dispose()
+}
+
 // 5. PageUp / PageDown & User Nav
 router.processInput('\x1b[5~')
 router.processInput('\x1b[6~')
@@ -73,6 +96,12 @@ assert.deepEqual(navEvents, [-1, 1])
 tokenEvents = []
 router.processInput('hello\r')
 assert.deepEqual(tokenEvents, ['h', 'e', 'l', 'l', 'o', '\r'])
+
+tokenEvents = []
+router.processInput('\x1b\r')
+router.processInput('\x1b')
+router.processInput('\r')
+assert.deepEqual(tokenEvents, ['\x1b\r', '\x1b\r'], 'Alt+Enter must reach the app as one key')
 
 // 7. X10 Standard Mouse Protocol Wheel
 mouseEvents = []

@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
+import { test } from 'node:test'
+import { TuiApp } from '../src/index.js'
+
+const runtimeRequire = createRequire(resolve(process.env.DSH_RUNTIME_DIR ?? '.', 'package.json'))
+const load = (name) => import(runtimeRequire.resolve(`@deepseek-ai/${name}`))
+async function loadOptional(name) {
+  let path
+  try {
+    path = runtimeRequire.resolve(`@deepseek-ai/${name}`)
+  } catch (error) {
+    if (error.code === 'MODULE_NOT_FOUND' || error.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') return undefined
+    throw error
+  }
+  return import(path)
+}
+
+const { Context } = await load('cordis')
+const { Session } = await load('dsh-session')
+const { createScope } = await loadOptional('dsh-scope') ?? {}
+const { default: LocalJobs } = await loadOptional('dsh-jobs-local') ?? {}
+const { default: UserQuestions } = await loadOptional('dsh-user-questions') ?? {}
+const jobsTestOptions = { skip: !createScope || !LocalJobs ? 'runtime has no scoped Jobs registry' : false }
+const questionsTestOptions = { skip: !createScope || !UserQuestions ? 'runtime has no scoped user questions service' : false }
+
+async function createHarness(t, service) {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await ctx.plugin((await load('dsh-session-projection')).default)
+  await ctx.plugin((await load('dsh-agent')).default)
+  await ctx.plugin(service, {})
+  const createAgent = async (id) => {
+    const agent = { id, session: Session.create(id), status: 'idle' }
+    const scope = createScope(ctx, agent)
+    agent.ctx = scope.ctx
+    await ctx.agents.register(agent)
+    return { agent, dispose: scope.dispose }
+  }
+  const app = Object.assign(Object.create(TuiApp.prototype), {
+    ctx,
+    disposers: [],
+    jobOutputCache: new Map(),
+    tuiShellJobIds: new Set(),
+    log() {},
+    scheduleRender() {},
+    ensureJobStatusTimer() {},
+    refreshContextTokens() {},
+  })
+  return { ctx, app, createAgent }
+}
+
+test('Jobs list and cancel a Harness job and inspect its output without consuming model output', jobsTestOptions, async (t) => {
+  const { ctx, app, createAgent } = await createHarness(t, LocalJobs)
+  if (typeof ctx.jobs.readAt !== 'function') return t.skip('runtime has no independent job output reads')
+  app.agent = (await createAgent('jobs-owner')).agent
+  ctx.jobs.attachController('test producer controller')
+  let producer
+  const done = Promise.withResolvers()
+  const id = ctx.jobs.start({
+    kind: 'bash', label: 'test producer', owner: app.agent.id,
+    run(job) {
+      producer = job
+      return { done: done.promise, cancel() { done.resolve({ status: 'killed' }) } }
+    },
+  })
+  producer.append('first\n')
+
+  app.openJobsPanel()
+  assert.deepEqual(app.jobPanel.entries.map(({ id }) => id), [id])
+  await app.inspectSelectedJob()
+  assert.equal(app.jobPanel.output, 'first\n')
+  assert.equal(ctx.jobs.read(id, app.agent.id).chunks[0].text, 'first\n')
+  producer.append('second\n')
+  await app.readSelectedJob()
+  await app.readSelectedJob()
+  assert.equal(app.jobPanel.output, 'first\nsecond\n')
+  assert.equal(ctx.jobs.read(id, app.agent.id).chunks[0].text, 'second\n')
+  await app.killSelectedJob()
+  assert.equal((await ctx.jobs.wait(id, 100, app.agent.id)).status, 'killed')
+})
+
+test('Jobs refresh an open panel from official registration, output, and settlement events', jobsTestOptions, async (t) => {
+  const { ctx, app, createAgent } = await createHarness(t, LocalJobs)
+  if (typeof ctx.jobs.readAt !== 'function' || typeof ctx.jobs.events?.subscribe !== 'function') {
+    return t.skip('runtime has no independent job output and event stream')
+  }
+  app.agent = (await createAgent('event-owner')).agent
+  ctx.jobs.attachController('test producer controller')
+  app.installJobsEvents()
+  app.openJobsPanel()
+  const done = Promise.withResolvers()
+  let producer
+  const id = ctx.jobs.start({
+    kind: 'bash', label: 'event producer', owner: app.agent.id,
+    run(job) {
+      producer = job
+      return { done: done.promise, cancel() { done.resolve({ status: 'killed' }) } }
+    },
+  })
+  assert.equal(app.jobPanel.entries[0]?.id, id)
+  await app.inspectSelectedJob()
+  producer.append('event output\n')
+  assert.equal(app.jobPanel.output, 'event output\n')
+  app.jobPanel.outputFollow = false
+  producer.append('queued while scrolled\n')
+  assert.equal(app.jobPanel.output, 'event output\nqueued while scrolled\n')
+  assert.equal(app.jobPanel.outputNewLines, 1)
+  done.resolve({ status: 'completed' })
+  await ctx.jobs.wait(id, 100, app.agent.id)
+  assert.equal(app.jobPanel.entries[0].status, 'completed')
+})
+
+test('Backgrounded terminal shell registers under the active Harness session and forwards output', jobsTestOptions, async (t) => {
+  const { ctx, app, createAgent } = await createHarness(t, LocalJobs)
+  if (typeof ctx.jobs.readAt !== 'function') return t.skip('runtime has no independent job output reads')
+  app.agent = (await createAgent('shell-owner')).agent
+  app.installJobsEvents()
+  const done = Promise.withResolvers()
+  const shell = { id: 'local', command: 'echo test', status: 'running', output: 'before\n', done: done.promise }
+  app.activeBash = shell
+  app.backgroundBash(shell)
+  app.captureLocalBashOutput(shell, 'after\n')
+  done.resolve({ status: 'completed' })
+
+  const [snapshot] = ctx.jobs.list(app.agent.id)
+  assert.equal(snapshot?.id, shell.id)
+  assert.equal(ctx.jobs.readAt(shell.id, 0, app.agent.id).chunks.map(({ text }) => text).join(''), 'before\nafter\n')
+})
+
+test('Questions follow the active Agent across a session switch', questionsTestOptions, async (t) => {
+  const { ctx, app, createAgent } = await createHarness(t, UserQuestions)
+  if (typeof ctx.userQuestions.registerProvider === 'function') return t.skip('runtime uses the legacy question provider')
+  const first = await createAgent('question-first')
+  const second = await createAgent('question-second')
+  app.agent = first.agent
+  app.installQuestionHandler()
+  const questions = [{ id: 'decision', question: 'Proceed?', options: [{ label: 'Yes' }] }]
+  const answer = { answers: [{ id: 'decision', selected: ['Yes'] }] }
+  const startQuestion = ctx.userQuestions.ask({ agent: first.agent, questions })
+  assert.equal(app.questionPanel?.questions[0].id, 'decision')
+  app.handleQuestionToken('1')
+  assert.deepEqual(await startQuestion, answer)
+
+  const outgoingQuestion = assert.rejects(ctx.userQuestions.ask({ agent: first.agent, questions }), /user cancelled the question/)
+  app.commitSessionState({ handle: second })
+  await outgoingQuestion
+  assert.equal(app.questionPanel, undefined)
+  await assert.rejects(ctx.userQuestions.ask({ agent: first.agent, questions }), { code: 'NO_PROVIDER' })
+  await first.dispose()
+  const switchedQuestion = ctx.userQuestions.ask({ agent: second.agent, questions })
+  assert.equal(app.questionPanel?.questions[0].id, 'decision')
+  app.handleQuestionToken('1')
+  assert.deepEqual(await switchedQuestion, answer)
+})
+
+test('Switching sessions moves a legacy question provider to the new agent context', () => {
+  const registered = new Map()
+  const agentHandle = (id) => {
+    const service = {
+      registerProvider(provider) {
+        registered.set(id, provider)
+        return () => registered.delete(id)
+      },
+    }
+    return { agent: {
+      session: { id },
+      ctx: { get: (name) => name === 'userQuestions' ? service : undefined },
+    } }
+  }
+  const first = agentHandle('legacy-first')
+  const second = agentHandle('legacy-second')
+  const app = Object.assign(Object.create(TuiApp.prototype), { agent: first.agent })
+  app.installQuestionHandler()
+  assert.deepEqual([...registered.keys()], ['legacy-first'])
+  app.commitSessionState({ handle: second })
+  assert.deepEqual([...registered.keys()], ['legacy-second'])
+})

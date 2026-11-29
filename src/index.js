@@ -158,6 +158,10 @@ function isShellJob(job) {
   return /^(?:bash|shell|sh|zsh|fish|pwsh|powershell)$/i.test(String(job?.kind ?? ''))
 }
 
+function jobCaller(service, agent) {
+  return typeof service?.readAt === 'function' ? agent?.id : agent
+}
+
 export async function withTimeout(promise, ms, { fallback, rejectOnTimeout = false, errorMessage } = {}) {
   let timer
   try {
@@ -464,6 +468,7 @@ export class TuiApp {
     this.localJobsCount = 0
     this.tuiShellJobIds = new Set()
     this.jobOutputCache = new Map()
+    this.jobOutputOffsets = new Map()
     this.statuslineJobTimer = undefined
     this.jobPanel = undefined // { entries, selected, selectedJobId, outputJobId, output, outputBusy, outputError, outputFollow, outputNewLines, outputScroll }
     this.picker = undefined // { sessions, selected, loaded }
@@ -471,6 +476,7 @@ export class TuiApp {
     this.pendingApproval = undefined
     this.approvalQueue = []
     this.questionPanel = undefined // { questions, index, selected, selectedOptions, answers, resolve, reject, abortCleanup }
+    this.questionHandlerDispose = undefined
     this.pendingImages = [] // ImageDraft[] waiting for the next submit
     this.cachedModelEntries = undefined // Cached official model catalog entries for capability lookup
     this.imageAttachments = new Map() // attachment ID -> Harness image reference for analyze_image
@@ -538,6 +544,7 @@ export class TuiApp {
     this.renderTimer = undefined
     this.renderPending = false
     this.baseTranscriptDocument = undefined
+    this.transcriptMarkdownCache = new WeakMap()
     this.baseTranscriptColumns = undefined
     this.needsLiveProjection = false
     this.transcriptProjectionPending = false
@@ -640,9 +647,9 @@ export class TuiApp {
     this.disposers.push(() => clearTimeout(resizeTimer))
   }
 
-  get userQuestions() { return this.agent?.ctx?.get?.('userQuestions') ?? this.ctx.get('userQuestions') }
+  get userQuestions() { return this.agent?.ctx?.get?.('userQuestions') ?? this.ctx?.get?.('userQuestions') }
   get skillsService() { return this.ctx.get('skills') }
-  get jobsService() { return this.ctx.get('jobs') }
+  get jobsService() { return this.ctx?.get?.('jobs') }
   get attachmentsService() { return this.ctx.get('attachments') }
   get llmService() { return this.ctx.get('llm') }
   get sessionsService() { return this.ctx.get('sessions') }
@@ -809,26 +816,8 @@ export class TuiApp {
       this.disposers.push(this.ctx.on('skills/change', () => {
         void this.refreshSkills()
       }))
-      if (this.userQuestions?.registerProvider) {
-        this.disposers.push(this.userQuestions.registerProvider({
-          ask: (request) => this.openQuestion(request)
-        }))
-      } else if (typeof this.agent?.ctx?.on === 'function') {
-        this.disposers.push(this.agent.ctx.on('user-questions/request', (request, next) => {
-          if (request.agent && request.agent !== this.agent) return next()
-          return this.openQuestion(request)
-        }))
-      }
-      if (typeof this.jobsService?.onJobsChanged === 'function') {
-        this.disposers.push(this.jobsService.onJobsChanged(() => {
-          if (this.jobPanel) {
-            void this.refreshJobsPanel().then(() => this.pollOpenShellOutput(true))
-          }
-          else this.scheduleRender()
-          this.ensureJobStatusTimer()
-        }))
-        this.ensureJobStatusTimer()
-      }
+      this.installQuestionHandler()
+      this.installJobsEvents()
 
       if (isResumed) {
         this.lastCommittedSeq = initialEvents[initialEvents.length - 1]?.seq ?? 0
@@ -1125,6 +1114,8 @@ export class TuiApp {
       } catch {}
 
       if (this.questionPanel) this.finishQuestion(new Error('user cancelled the question'))
+      try { this.questionHandlerDispose?.() } catch {}
+      this.questionHandlerDispose = undefined
       const queuedApprovals = this.approvalQueue.splice(0)
       for (const item of queuedApprovals) item.resolve('cancelled')
       this.pendingApproval?.settle?.('cancelled')
@@ -1579,6 +1570,7 @@ export class TuiApp {
       ANSI,
       focusedBlockKey: this.focusedBlockKey,
       welcomeRows: welcome,
+      markdownCache: this.transcriptMarkdownCache,
       autoRecap: this.preferences?.autoRecap ?? true
     }
 
@@ -2739,6 +2731,19 @@ export class TuiApp {
     return lines
   }
 
+  installQuestionHandler() {
+    this.questionHandlerDispose?.()
+    const service = this.userQuestions
+    if (typeof service?.registerProvider === 'function') {
+      this.questionHandlerDispose = service.registerProvider({ ask: (request) => this.openQuestion(request) })
+      return
+    }
+    this.questionHandlerDispose = this.ctx?.on?.('user-questions/request', (request, next) => {
+      if (!this.agent || (request.agent && request.agent !== this.agent)) return next()
+      return this.openQuestion(request)
+    })
+  }
+
   openQuestion(request) {
     const questions = Array.isArray(request?.questions) ? request.questions.filter(Boolean) : []
     if (questions.length === 0) return Promise.reject(new Error('ask_user_question returned no questions'))
@@ -3396,11 +3401,9 @@ export class TuiApp {
       if (!this.active) this.scheduleAutoRecapTimer?.()
       return
     }
-    for (const path of missing) this.log('error', `@${path} not found`)
-
     let persistedImages = []
     let supportsNativeVision = false
-    if (images.length > 0) {
+    if (images.length > 0 && this.agent === sessionAgent) {
       try {
         persistedImages = await this.persistImageDrafts(images)
       } catch (error) {
@@ -3420,16 +3423,22 @@ export class TuiApp {
         return
       }
 
-      // Check if current LLM model adapter supports native vision content blocks ONLY when images are attached
-      const selection = currentModelSelection(this.agent, this.activeModel) ?? this.ctx?.agentDefaultModel?.currentSelection?.()
       const knownEntries = typeof this.getModelCatalog === 'function'
         ? await this.getModelCatalog()
         : (this.cachedModelEntries ?? [])
-      supportsNativeVision = await resolveModelVisionSupport(
-        this.llmService,
-        selection,
-        knownEntries
-      )
+      const selectedModel = () => currentModelSelection(sessionAgent, this.activeModel) ?? this.ctx?.agentDefaultModel?.currentSelection?.()
+      // Retry for a new route once. If it changes again, keep the durable
+      // attachment and use the text notice, which is valid for either model.
+      for (let attempt = 0; attempt < 2 && this.agent === sessionAgent && !queuedSubmission?.cancelled; attempt++) {
+        const selection = selectedModel()
+        const native = await resolveModelVisionSupport(this.llmService, selection, knownEntries)
+        if (this.agent !== sessionAgent || queuedSubmission?.cancelled) break
+        const current = selectedModel()
+        if (current?.provider === selection?.provider && current?.model === selection?.model) {
+          supportsNativeVision = native
+          break
+        }
+      }
     }
 
     if (queuedSubmission?.cancelled) {
@@ -3437,6 +3446,21 @@ export class TuiApp {
       return
     }
 
+    // Asynchronous preparation can outlive /new or /resume. Recover the draft
+    // before producing output or adding attachment references to the new Agent.
+    if (this.agent !== sessionAgent) {
+      this.queuedSubmissions = (this.queuedSubmissions ?? []).filter((submission) => submission !== queuedSubmission)
+      this.pendingImages = [...images, ...(this.pendingImages ?? [])]
+      if (prompt) {
+        this.input = this.input ? `${prompt}\n${this.input}` : prompt
+      }
+      this.cursor = this.input.length
+      this.message = ''
+      this.log('error', 'session changed while sending; message not delivered', 'submit')
+      this.scheduleRender()
+      return
+    }
+    for (const path of missing) this.log('error', `@${path} not found`)
     if (supportsNativeVision) {
       for (const { ref } of persistedImages) content.push({ type: 'image', attachment: ref })
     }
@@ -3461,21 +3485,6 @@ export class TuiApp {
         return imageAttachmentNotice(ref, configured)
       }).join('\n')
       fullText = fullText ? `${imageInfo}\n${fullText}` : imageInfo
-    }
-    // The awaited expands/uploads above can outlive a /new or /resume; never
-    // deliver this message into a session the user never typed it in.
-    if (this.agent !== sessionAgent) {
-      this.queuedSubmissions = (this.queuedSubmissions ?? []).filter((submission) => submission !== queuedSubmission)
-      this.pendingImages = [...images, ...(this.pendingImages ?? [])]
-      this.pendingBashContext = priorBashContext
-      if (prompt) {
-        this.input = this.input ? `${prompt}\n${this.input}` : prompt
-      }
-      this.cursor = this.input.length
-      this.message = ''
-      this.log('error', 'session changed while sending; message not delivered', 'submit')
-      this.scheduleRender()
-      return
     }
     if (fullText) content.push({ type: 'text', text: fullText })
     const message = userMessage(content)
@@ -5092,28 +5101,44 @@ export class TuiApp {
   }
 
   async choosePreset(id) {
-    if (!id) return
+    const agent = this.agent
+    if (!id || !agent) return
+    this.presetPicker = undefined
     if (this.sessionHasProduced()) {
       // Session is active — show a confirmation panel asking user to start new session
-      this.presetPicker = undefined
       this.presetConfirm = { requestedId: id, selected: 0 }
       this.scheduleRender()
       return
     }
-    this.message = `switching preset · ${id}…`
-    this.presetPicker = undefined
-    this.scheduleRender()
-    try {
-      const preset = await this.ctx.agentPresets.recompose(this.agent.ctx, id)
-      this.agent.session.append('agent-preset/selected', { agentPreset: preset.id })
-      this.presetName = preset.id
-      void this.refreshSkills()
-      this.log('ok', `agent preset · ${preset.id}`, '/preset')
-    } catch (error) {
-      this.log('error', error instanceof Error ? error.message : String(error), '/preset')
-    }
-    this.message = ''
-    this.scheduleRender()
+    return runSessionSwitch(this, '/preset', async () => {
+      if (this.agent !== agent) return
+      const message = `switching preset · ${id}…`
+      this.message = message
+      this.scheduleRender()
+      try {
+        const presets = this.ctx.agentPresets
+        let selectedId
+        if (typeof presets.select === 'function') {
+          selectedId = await presets.select(agent, id)
+        } else {
+          const preset = await presets.recompose(agent.ctx, id)
+          if (this.agent !== agent) return
+          selectedId = preset.id
+          agent.session.append('agent-preset/selected', { agentPreset: selectedId })
+        }
+        if (this.agent !== agent) return
+        this.presetName = selectedId
+        void this.refreshSkills()
+        this.log('ok', `agent preset · ${selectedId}`, '/preset')
+      } catch (error) {
+        if (this.agent === agent) this.log('error', error instanceof Error ? error.message : String(error), '/preset')
+      } finally {
+        if (this.agent === agent) {
+          if (this.message === message) this.message = ''
+          this.scheduleRender()
+        }
+      }
+    })
   }
 
   openNewSessionConfirm() {
@@ -5257,7 +5282,11 @@ export class TuiApp {
     this.pastedTextCounter = 0
     this.tuiShellJobIds?.clear?.()
     this.jobOutputCache?.clear?.()
+    this.jobOutputOffsets?.clear()
     this.jobPanel = undefined
+    if (this.questionPanel) this.finishQuestion(new Error('user cancelled the question'))
+    this.installQuestionHandler?.()
+    this.attachSessionJobController?.()
 
     if (isResumed && restoredEvents) {
       this.restoreImageAttachments?.(restoredEvents)
@@ -5408,6 +5437,42 @@ export class TuiApp {
     }
   }
 
+  attachSessionJobController() {
+    // Register under the active Agent scope, including presets without model-side job tools.
+    this.agent?.ctx?.get?.('jobs')?.attachController?.('dsh-omc-tui')
+  }
+
+  installJobsEvents() {
+    const service = this.jobsService
+    if (typeof service?.events?.subscribe === 'function') {
+      this.attachSessionJobController()
+      this.disposers.push(service.events.subscribe({ owners: 'all' }, (event) => {
+        const owner = event.owner ?? event.job?.owner
+        if (owner !== undefined && owner !== this.agent?.id) return
+        if (event.type === 'output') {
+          if (this.jobPanel?.outputJobId === event.id && this.selectedJob()?.id === event.id) {
+            void this.readSelectedJob()
+          }
+          return
+        }
+        if (event.type === 'removed') {
+          this.jobOutputCache.delete(event.job.id)
+          this.jobOutputOffsets?.delete(event.job.id)
+        }
+        if (this.jobPanel) void this.refreshJobsPanel()
+        else this.scheduleRender()
+        this.ensureJobStatusTimer()
+      }))
+    } else if (typeof service?.onJobsChanged === 'function') {
+      this.disposers.push(service.onJobsChanged(() => {
+        if (this.jobPanel) void this.refreshJobsPanel().then(() => this.pollOpenShellOutput(true))
+        else this.scheduleRender()
+        this.ensureJobStatusTimer()
+      }))
+    }
+    if (service) this.ensureJobStatusTimer()
+  }
+
   async refreshJobsPanel() {
     if (!this.jobPanel) return
     try {
@@ -5511,7 +5576,8 @@ export class TuiApp {
   jobSnapshots() {
     let remote = []
     try {
-      remote = this.jobsService?.list?.(this.agent) ?? []
+      const service = this.jobsService
+      remote = service?.list?.(jobCaller(service, this.agent)) ?? []
     } catch {}
     const normalizedRemote = (Array.isArray(remote) ? remote : [])
       .map((job) => this.normalizeJobSnapshot(job))
@@ -5689,13 +5755,15 @@ export class TuiApp {
     const localIds = new Set(localJobs.map((job) => String(job.id)))
     const remoteJobs = this.jobSnapshots().filter((job) => isRunningJob(job) && !localIds.has(String(job.id)))
     const stopLocal = localJobs.map((job) => this.stopLocalJob(job))
-    if (remoteJobs.length > 0 && typeof this.jobsService?.kill !== 'function') {
+    const service = this.jobsService
+    const caller = jobCaller(service, this.agent)
+    if (remoteJobs.length > 0 && typeof service?.kill !== 'function') {
       throw new Error(`cannot stop ${remoteJobs.length} remote background job${remoteJobs.length === 1 ? '' : 's'}: jobsService.kill is not available`)
     }
-    const stopRemote = typeof this.jobsService?.kill === 'function'
+    const stopRemote = typeof service?.kill === 'function'
       ? remoteJobs.map(async (job) => {
         await withTimeout(
-          this.jobsService.kill(job.id, this.agent, 'session exited'),
+          service.kill(job.id, caller, 'session exited'),
           5000,
           { rejectOnTimeout: true, errorMessage: `timed out stopping job ${job.id}` }
         )
@@ -5713,6 +5781,7 @@ export class TuiApp {
     this.activeBash = undefined
     this.localBackgroundJobs = []
     this.jobOutputCache?.clear()
+    this.jobOutputOffsets?.clear()
   }
 
   stopLocalBackgroundJobs() {
@@ -5728,6 +5797,7 @@ export class TuiApp {
     this.activeBash = undefined
     this.localBackgroundJobs = []
     this.jobOutputCache?.clear()
+    this.jobOutputOffsets?.clear()
   }
 
   selectJob(index) {
@@ -5765,7 +5835,8 @@ export class TuiApp {
       panel.outputNewLines = 0
       panel.outputScroll = 0
       this.scheduleRender()
-      return this.isTuiShellJob(entry) ? this.readSelectedJob() : undefined
+      if (typeof this.jobsService?.readAt === 'function' || this.isTuiShellJob(entry)) return this.readSelectedJob()
+      return
     }
     return this.readSelectedJob()
   }
@@ -5867,6 +5938,7 @@ export class TuiApp {
 
   captureLocalBashOutput(job, text) {
     this.appendLocalBashOutput(job, text)
+    job.harnessJob?.append(text)
     if (!job.jobsManaged) this.updateLocalJobOutput(job, text)
   }
 
@@ -5887,6 +5959,7 @@ export class TuiApp {
     const entry = this.selectedJob()
     if (!panel || !entry) return
     if (panel.outputBusy) return
+    const agent = this.agent
     const requestId = (panel.readRequestId ?? 0) + 1
     panel.readRequestId = requestId
     const local = (this.localBackgroundJobs ?? []).find((j) => j.id === entry.id)
@@ -5904,7 +5977,9 @@ export class TuiApp {
       this.scheduleRender()
       return
     }
-    if (typeof this.jobsService?.read !== 'function') {
+    const service = this.jobsService
+    const canObserve = typeof service?.readAt === 'function'
+    if (!canObserve && typeof service?.read !== 'function') {
       const sameOutput = panel.outputJobId === entry.id
       panel.outputJobId = entry.id
       panel.outputError = 'job output reading is not available in this profile'
@@ -5919,17 +5994,23 @@ export class TuiApp {
     if (!sameOutput) panel.output = undefined
     this.scheduleRender()
     try {
-      const result = await this.jobsService.read(entry.id, this.agent)
-      const outputText = this.jobOutputText(result)
+      const caller = jobCaller(service, agent)
+      const result = canObserve
+        ? service.readAt(entry.id, this.jobOutputOffsets?.get(entry.id) ?? 0, caller)
+        : await service.read(entry.id, caller)
+      if (this.agent !== agent) return
+      const outputText = canObserve
+        ? `${result.lossy ? '[Earlier job output is no longer available]\n' : ''}${result.chunks.map(({ text }) => text).join('')}`
+        : this.jobOutputText(result)
       const previousOutput = this.jobOutputCache?.get(entry.id) ?? ''
-      const snapshot = result?.snapshot ?? result?.job
+      const snapshot = canObserve ? service.get?.(entry.id, caller) : result?.snapshot ?? result?.job
       const job = snapshot ? this.normalizeJobSnapshot(snapshot) : undefined
       // Producers signal streaming through their own `readOutput` capability,
       // which the snapshot does not expose, so decide by content: a settled
       // stream still returns a consumed delta and a final-output job returns
       // its whole output. Never let a read shrink the cached log.
       const settled = job && !isRunningJob(job)
-      const replaceOutput = settled && outputText.length >= previousOutput.length
+      const replaceOutput = !canObserve && settled && outputText.length >= previousOutput.length
       let nextOutput
       if (replaceOutput && outputText) {
         if (!this.jobOutputCache) this.jobOutputCache = new Map()
@@ -5939,6 +6020,10 @@ export class TuiApp {
         nextOutput = (typeof this.appendJobOutput === 'function'
           ? this.appendJobOutput(entry.id, outputText)
           : outputText) || previousOutput
+      }
+      if (canObserve) {
+        this.jobOutputOffsets ??= new Map()
+        this.jobOutputOffsets.set(entry.id, result.next)
       }
       nextOutput ||= '(no output yet)'
       if (this.jobPanel !== panel || panel.readRequestId !== requestId || panel.outputJobId !== entry.id) return
@@ -5982,7 +6067,8 @@ export class TuiApp {
       this.scheduleRender()
       return
     }
-    if (typeof this.jobsService?.kill !== 'function') {
+    const service = this.jobsService
+    if (typeof service?.kill !== 'function') {
       const sameOutput = panel.outputJobId === entry.id
       panel.outputJobId = entry.id
       panel.outputError = 'job cancellation is not available in this profile'
@@ -5999,7 +6085,7 @@ export class TuiApp {
     if (!sameOutput) panel.output = this.jobOutputCache?.get(entry.id)
     this.scheduleRender()
     try {
-      const result = await this.jobsService.kill(entry.id, this.agent, 'cancelled from TUI')
+      const result = await service.kill(entry.id, jobCaller(service, this.agent), 'cancelled from TUI')
       if (this.jobPanel !== panel || panel.readRequestId !== requestId || panel.outputJobId !== entry.id) return
       const outcome = result === 'already-finished' || result?.outcome === 'already-finished'
         ? 'already finished'
@@ -7000,21 +7086,29 @@ export class TuiApp {
     if (this.activeBash !== job || !isRunningJob(job)) return
     let registered = false
     try {
-      const id = this.jobsService?.start?.({
+      const service = this.jobsService
+      const usesOutputRing = typeof service?.readAt === 'function'
+      let harnessJob
+      const id = service?.start?.({
         kind: 'bash',
         label: job.command,
-        owner: this.agent,
-        run: () => ({
-          cancel: () => {
-            void this.stopLocalJob(job).catch(() => {})
-          },
-          done: job.done,
-          readOutput: () => this.readLocalBashOutput(job)
-        })
+        owner: jobCaller(service, this.agent),
+        run: (handle) => {
+          if (usesOutputRing) {
+            if (job.output) handle.append(job.output, job.outputBaseOffset > 0 ? { gapBefore: true } : undefined)
+            harnessJob = handle
+          }
+          return {
+            cancel: () => { void this.stopLocalJob(job).catch(() => {}) },
+            done: job.done,
+            ...(!usesOutputRing ? { readOutput: () => this.readLocalBashOutput(job) } : {})
+          }
+        }
       })
       if (id !== undefined && id !== null) {
         job.id = String(id)
         job.jobsManaged = true
+        job.harnessJob = harnessJob
         this.tuiShellJobIds.add(job.id)
         registered = true
       }
@@ -7033,7 +7127,8 @@ export class TuiApp {
   }
 
   runBash(command) {
-    const cwd = currentWorkingDirectory(this.agent)
+    const agent = this.agent
+    const cwd = currentWorkingDirectory(agent)
     if (!command) {
       this.log('error', 'usage: ! <shell command>', '!')
       this.scheduleRender()
@@ -7093,6 +7188,7 @@ export class TuiApp {
         detail: error?.message ?? (active.stopRequested ? 'cancelled' : code === 0 ? undefined : `exit code: ${code}`),
         output: active.output
       })
+      if (this.agent !== agent) return
       if (this.activeBash === active) {
         this.activeBash = undefined
         this.finishBash(error ? null : code, error ? `\n(spawn failed: ${error.message})` : active.output)
@@ -7311,11 +7407,39 @@ export class TuiApp {
 
   handlePaste(content) {
     if (!content) return
-    // Terminals may encode pasted line breaks as CR, LF, or CRLF. Normalize
-    // every form before counting lines so multi-line content is folded
-    // consistently instead of being treated as one long line.
-    const safeContent = content.replace(/\r\n?|\n/g, '\n')
-    this.insertPastedText(safeContent)
+    if (this.pendingApproval || this.presetConfirm || this.exitConfirm) return
+
+    const text = content.replace(/\r\n?/g, '\n')
+    // Pass only printable text to single-line fields so a paste cannot act
+    // as Enter, Tab, or another control key.
+    const singleLineText = () => safe(text).replace(/[\n\t]/g, '')
+
+    if (this.exportConfirm) {
+      if (this.exportConfirm.focus === 'directory') this.handleToken(singleLineText())
+      return
+    }
+    if (this.messageQueuePanel || this.skillsPanel) return
+    if (this.questionPanel) {
+      if (this.questionPanel.customEditing) this.insertQuestionText(safe(text))
+      return
+    }
+    if (this.picker) return
+    if (this.filePicker || this.commandPalette || this.historySearch) {
+      this.handleToken(singleLineText())
+      return
+    }
+    if (this.providerPanel) {
+      const { view, formField } = this.providerPanel
+      if (view === 'form' && [0, 1, 2, 4].includes(formField)) this.handleToken(singleLineText())
+      return
+    }
+    if (this.modelPicker) {
+      this.handleToken(singleLineText())
+      return
+    }
+    if (this.variantPicker || this.presetPicker || this.mcpPanel || this.jobPanel || this.settingsPicker || this.effortPicker) return
+
+    this.insertPastedText(text)
   }
 
   // ── input dispatch ─────────────────────────────────────────────────────
@@ -7328,7 +7452,7 @@ export class TuiApp {
     const value = chunk.toString('utf8')
     // One-shot compatibility aid for terminal-specific wheel bugs. It records
     // only a complete control sequence, never ordinary typed or pasted text.
-    if (process.env.DSH_TUI_DEBUG_INPUT === '1' && /^\x1b(?:\[[0-?]*[ -/]*[@-~]|O.)$/.test(value)) {
+    if (process.env.DSH_TUI_DEBUG_INPUT === '1' && !this.inputRouter.inPaste && /^\x1b(?:\[[0-?]*[ -/]*[@-~]|O[\x40-\x7e])$/.test(value)) {
       void appendFile(join(this.stateDir(), 'input-debug.log'), `${new Date().toISOString()} ${JSON.stringify(value)}\n`).catch(() => {})
     }
     if (this.imageParser.busy || value.includes('\x1b]1337;') || value.includes('\x1b_G')) {
@@ -7352,21 +7476,20 @@ export class TuiApp {
     }
     const decoded = this.stdinDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
     if (decoded) {
-      // Opt-in trace for terminal-specific input bugs. It records only the raw
-      // read and the bytes the router could not classify, which is exactly what
-      // a leaked control sequence looks like in the composer.
+      // Record boundaries and routing without persisting typed or pasted text.
       if (process.env.DSH_TUI_TRACE_INPUT === '1') {
-        this.traceInputChunk = decoded
-        void appendFile(join(this.stateDir(), 'input-trace.log'), `${new Date().toISOString()} chunk ${JSON.stringify(decoded)}\n`).catch(() => {})
+        this.traceInputChunkBytes = Buffer.byteLength(decoded)
+        void appendFile(join(this.stateDir(), 'input-trace.log'), `${new Date().toISOString()} chunk ${this.traceInputChunkBytes} bytes\n`).catch(() => {})
       }
       this.inputRouter.processInput(decoded)
     }
   }
 
   handleToken(value) {
-    if (process.env.DSH_TUI_TRACE_INPUT === '1' && this.traceInputChunk !== undefined) {
-      void appendFile(join(this.stateDir(), 'input-trace.log'), `${new Date().toISOString()} token ${JSON.stringify(value)} <- chunk ${JSON.stringify(this.traceInputChunk)}\n`).catch(() => {})
-      this.traceInputChunk = undefined
+    if (process.env.DSH_TUI_TRACE_INPUT === '1' && this.traceInputChunkBytes !== undefined) {
+      const kind = value.startsWith('\x1b') ? 'escape' : 'input'
+      void appendFile(join(this.stateDir(), 'input-trace.log'), `${new Date().toISOString()} ${kind} token ${Buffer.byteLength(value)} bytes <- chunk ${this.traceInputChunkBytes} bytes\n`).catch(() => {})
+      this.traceInputChunkBytes = undefined
     }
     if (this.selectionController?.active || this.selectionController?.hasSelection()) {
       this.selectionController.clear()
@@ -8702,12 +8825,20 @@ export class TuiApp {
     if (this.questionPanel?.customEditing) this.questionPanel.inputCursorIndex = this.cursor
     const bashMode = this.inBashMode()
     const topRows = this.topPanelRows(columns, rows)
-    const bottomRows = this.bottomPanelRows(columns, rows)
     const hasCompactProgress = Boolean(this.compactState)
     const hasActiveProgress = this.active && !this.questionPanel && !this.pendingApproval && !this.messageQueuePanel && !this.streaming?.text
     const progressRows = hasCompactProgress
       ? 2 + (this.compactState.phrase ? 1 : 0) + (this.compactState.tip ? 1 : 0)
       : hasActiveProgress ? 3 : 0
+    this.inputMaxRows = Math.max(3, Math.min(10, rows - 10))
+    let inputLines = this.inputFrame(columns)
+    if (this.pendingApproval) {
+      // A draft is inactive while permission is pending. Leave room for the
+      // approval context and all three choices before spending rows on it.
+      inputLines = inputLines.slice(0, Math.max(1, rows - progressRows - 7))
+    }
+    const approvalRows = Math.max(0, rows - progressRows - inputLines.length - 3)
+    const bottomRows = this.bottomPanelRows(columns, rows, approvalRows)
     const queueEntries = this.queuedMessageEntries()
     const queueBudget = Math.max(1, rows - 1 - 3 - progressRows - 1)
     const queueRows = bottomRows.length > 0 || queueEntries.length === 0 ? []
@@ -8726,8 +8857,6 @@ export class TuiApp {
         ? [`  ${ANSI.bash}! for shell mode${ANSI.reset}`]
         : this.statusRows(columns, { density, maxPlanRows })
     
-    this.inputMaxRows = Math.max(3, Math.min(10, rows - 10))
-
     if (this.compactState) {
       lines.push('')
       const frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
@@ -8806,7 +8935,6 @@ export class TuiApp {
     lines.push(...queueRows)
     lines.push(topRule)
     this.inputTopInFooter = lines.length
-    const inputLines = this.inputFrame(columns)
     lines.push(...inputLines)
 
     // 4. Secondary bottom panel / statusline
@@ -8837,9 +8965,9 @@ export class TuiApp {
     return ['', ...items]
   }
 
-  bottomPanelRows(columns, rows) {
+  bottomPanelRows(columns, rows, approvalRows = Math.max(0, rows - 4)) {
     const capacity = Math.max(2, Math.min(8, rows - 10))
-    const inlineApproval = this.inlinePanelRows(columns)
+    const inlineApproval = this.inlinePanelRows(columns, approvalRows)
     if (inlineApproval.length > 0) return inlineApproval
     if (this.help) return renderHelpPanel(columns, ANSI)
     if (this.mcpPanel) return renderMcpPanel(this.mcpPanel, capacity, ANSI)
@@ -8876,8 +9004,8 @@ export class TuiApp {
     return this.bottomPanelRows(columns, rows)
   }
 
-  inlinePanelRows(columns) {
-    return renderInlineApproval(this.pendingApproval, this.approvalChoice, (req, cols) => this.approvalDiffLines(req, cols), columns, ANSI)
+  inlinePanelRows(columns, maxRows) {
+    return renderInlineApproval(this.pendingApproval, this.approvalChoice, (req, cols) => this.approvalDiffLines(req, cols), columns, ANSI, maxRows)
   }
 
   filePickerRows(columns, capacity = 4) {

@@ -9,6 +9,21 @@ import { visibleOf, widthOf, charIndexToVisualCol } from '../src/renderer/ansi.j
 
 const controller = new SelectionController()
 
+// The shell presentation must keep selectable spans for both command and output.
+{
+  const transcript = projectTranscript([
+    { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '! pwd\n/path/to/工作区' }] } }
+  ], 80)
+  const viewport = new ViewportState()
+  viewport.updateDocument(transcript)
+  const selection = new SelectionController()
+  selection.handleMouseDown({ row: 0, col: 0 }, viewport)
+  selection.handleMouseMove({ row: 0, col: 5 }, viewport)
+  assert.equal(selection.getSelectedText(viewport), '! pwd', 'The Bash command should be copied from its visible row')
+  selection.handleMouseMove({ row: 1, col: 17 }, viewport)
+  assert.equal(selection.getSelectedText(viewport), '! pwd\n/path/to/工作区', 'Copy should preserve Bash output and omit its decoration')
+}
+
 const mockViewport = {
   scrollTop: 0,
   viewportHeight: 5,

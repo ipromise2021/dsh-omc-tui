@@ -35,7 +35,11 @@ function makeAgent(model, modern = true) {
   }
   let current = selection
   return {
-    session: { id: `isolation-${++agentId}`, header: {}, seq: 0, requestHeader: () => ({ config: selection }) },
+    session: {
+      id: `isolation-${++agentId}`, header: {}, seq: 0, events: [],
+      requestHeader: () => ({ config: selection }),
+      append(type, data) { this.events.push({ type, data }) }
+    },
     ...(modern ? { model: { current: () => current, select: value => { current = value } } } : {})
   }
 }
@@ -322,6 +326,88 @@ for (const [first, second] of [['/resume', '/resume'], ['/resume', '/clear'], ['
   assert.deepEqual(test.disposed, [])
   await test.start()
   assert.equal(test.app.agent.model.current().model, 'new')
+}
+
+// Preset composition in a blank session shares the switch gate and writes to
+// the Agent whose composition was changed, including on older Harness.
+for (const official of [true, false]) {
+  const test = switchApp()
+  const { app } = test
+  const original = app.agent
+  app.sessionHasProduced = TuiApp.prototype.sessionHasProduced
+  const enterPreset = deferred(), finishPreset = deferred()
+  const applyPreset = async () => {
+    enterPreset.resolve()
+    await finishPreset.promise
+  }
+  if (official) {
+    app.ctx.agentPresets.select = async (agent, id) => {
+      assert.equal(agent, original)
+      await applyPreset()
+      agent.session.append('agent-preset/selected', { agentPreset: id })
+      return id
+    }
+  }
+  let legacyCalls = 0
+  app.ctx.agentPresets.recompose = async (_ctx, id) => {
+    legacyCalls++
+    await applyPreset()
+    return { id }
+  }
+  app.ctx.agents.create = async () => {
+    test.attempts.push('new')
+    return { agent: makeAgent('new'), dispose() {} }
+  }
+  const choosing = TuiApp.prototype.choosePreset.call(app, 'minimal')
+  await enterPreset.promise
+  await test.start('/clear')
+  finishPreset.resolve()
+  await choosing
+  assert.deepEqual(test.attempts, [])
+  assert.equal(app.agent, original)
+  assert.equal(app.presetName, 'minimal')
+  assert.equal(legacyCalls, official ? 0 : 1)
+  const events = original.session.snapshotEvents?.() ?? original.session.events
+  assert.deepEqual(events.at(-1).data, { agentPreset: 'minimal' })
+}
+
+for (const initialModel of ['vision', 'text']) {
+  const app = modelApp()
+  const nextModel = initialModel === 'vision' ? 'text' : 'vision'
+  const { agent } = app
+  const entered = deferred(), release = deferred()
+  const requestedModels = []
+  const image = { data: new Uint8Array([1]) }
+  const ref = { attachmentId: 'attachment-race', mediaType: 'image/png', bytes: 1, width: 1, height: 1 }
+  let submitted
+  agent.model.select({ provider: 'mock', model: initialModel })
+  agent.followup = (message) => { submitted = message.content }
+  app.expandFileReferences = async text => ({ text, missing: [] })
+  app.persistImageDrafts = async () => [{ ref }]
+  app.imageAttachments = new Map()
+  app.llmService = {
+    async resolveModelInfo(_provider, model) {
+      requestedModels.push(model)
+      if (model === initialModel) {
+        entered.resolve()
+        await release.promise
+      }
+      return { inputModalities: model === 'vision' ? ['text', 'image'] : ['text'] }
+    }
+  }
+  const submission = TuiApp.prototype.submitUserMessage.call(app, 'inspect the image', [], [image])
+  await entered.promise
+  agent.model.select({ provider: 'mock', model: nextModel })
+  release.resolve()
+  await submission
+  assert.deepEqual(requestedModels, [initialModel, nextModel])
+  if (nextModel === 'vision') {
+    assert.deepEqual(submitted[0], { type: 'image', attachment: ref })
+  } else {
+    assert.equal(submitted.length, 1)
+    assert.match(submitted[0].text, /Image attachment attachment-race/)
+    assert.equal(app.imageAttachments.get(ref.attachmentId), ref)
+  }
 }
 
 function btwApp() {

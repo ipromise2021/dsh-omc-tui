@@ -86,7 +86,8 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
     defaultModel = '',
     ANSI = defaultAnsi,
     focusedBlockKey = undefined,
-    welcomeRows = []
+    welcomeRows = [],
+    markdownCache
   } = options
 
   const contentWidth = Math.max(20, columns - 2)
@@ -342,6 +343,12 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
         const rowSpans = []
         const logicalLines = []
         let userPromptText = ''
+        const appendPromptText = (text) => {
+          if (userPromptText) userPromptText += '\n'
+          const sourceStart = userPromptText.length
+          userPromptText += text
+          return sourceStart
+        }
 
         if (!isBashCmd) {
           rows.push(`${ANSI.blue}${ANSI.bold}YOU${ANSI.reset} ${ANSI.dim}·${ANSI.reset} ${ANSI.muted}${formatTime(event.time)}`)
@@ -373,28 +380,29 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
             const rawText = promptText
             if (rawText.startsWith('!') && !rawText.startsWith('!!')) {
               const [firstLine, ...restLines] = rawText.split('\n')
-              const cmdName = safe(firstLine.slice(1).trim())
-              rows.push(`${ANSI.bash}${ANSI.bold}! ${cmdName}${ANSI.reset}`)
-              logicalLines.push(`! ${cmdName}`)
-              pushPlaceholderSpan()
+              const pushBashRow = (prefix, text, prefixCols) => {
+                const sourceStart = appendPromptText(text)
+                rows.push(`${prefix}${text}${ANSI.reset}`)
+                logicalLines.push(text)
+                rowSpans.push({ sourceStart, sourceEnd: userPromptText.length, prefixCols, text })
+              }
+              pushBashRow(`${ANSI.bash}${ANSI.bold}`, `! ${safe(firstLine.slice(1).trim())}`, 0)
               if (restLines.length > 0) {
                 const textLines = restLines.join('\n').trimEnd().split('\n').slice(0, 30)
                 for (const [i, line] of textLines.entries()) {
                   const prefix = i === 0 ? `${ANSI.dim}└${ANSI.reset} ` : `  `
-                  rows.push(`${prefix}${ANSI.answer}${safe(line)}${ANSI.reset}`)
-                  logicalLines.push(line)
-                  pushPlaceholderSpan()
+                  pushBashRow(`${prefix}${ANSI.answer}`, safe(line), 2)
                 }
               }
             } else if (rawText) {
-              const displayText = compactExpandedFileReferences(rawText)
-              userPromptText = displayText
+              const displayText = safe(compactExpandedFileReferences(rawText))
+              const sourceStart = appendPromptText(displayText)
               const blockWidth = Math.max(10, contentWidth)
               const innerWidth = Math.max(8, blockWidth - 2)
               const { lines: wrappedLines, spans } = wrapWithSpans(displayText, innerWidth - 2)
 
               // Top border
-              rowSpans.push({ sourceStart: 0, sourceEnd: 0, prefixCols: 0, text: '' })
+              rowSpans.push({ sourceStart, sourceEnd: sourceStart, prefixCols: 0, text: '' })
               rows.push(`${ANSI.rule}╭${'─'.repeat(innerWidth)}╮${ANSI.reset}`)
 
               for (let idx = 0; idx < wrappedLines.length; idx++) {
@@ -405,8 +413,8 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
                 rows.push(`${ANSI.rule}│${ANSI.reset} ${ANSI.ink}${line}${padding}${ANSI.reset} ${ANSI.rule}│${ANSI.reset}`)
                 logicalLines.push(line)
                 rowSpans.push({
-                  sourceStart: sp.sourceStart,
-                  sourceEnd: sp.sourceEnd,
+                  sourceStart: sourceStart + sp.sourceStart,
+                  sourceEnd: sourceStart + sp.sourceEnd,
                   prefixCols: 2,
                   text: sp.text
                 })
@@ -414,7 +422,7 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
 
               // Bottom border
               rows.push(`${ANSI.rule}╰${'─'.repeat(innerWidth)}╯${ANSI.reset}`)
-              rowSpans.push({ sourceStart: displayText.length, sourceEnd: displayText.length, prefixCols: 0, text: '' })
+              pushPlaceholderSpan()
             }
           }
         }
@@ -505,7 +513,10 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
         }
 
         if (answerText) {
-          const doc = renderMarkdownDocument(answerText, contentWidth, ANSI.answer, ANSI)
+          const cached = markdownCache?.get(event)
+          const reusable = cached && cached.text === answerText && cached.width === contentWidth && cached.ansi === ANSI
+          const doc = reusable ? cached.doc : renderMarkdownDocument(answerText, contentWidth, ANSI.answer, ANSI)
+          if (!reusable) markdownCache?.set(event, { text: answerText, width: contentWidth, ansi: ANSI, doc })
           const answerRows = [...doc.rows, '']
           const rowSpans = [...doc.rowSpans, { sourceStart: doc.plainText.length, sourceEnd: doc.plainText.length, prefixCols: 0, text: '' }]
 

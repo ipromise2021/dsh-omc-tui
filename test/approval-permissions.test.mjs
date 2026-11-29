@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { TuiApp } from '../src/index.js'
 import { approvalSandboxMode, renderInlineApproval } from '../src/panels/approval-panel.js'
-import { visibleOf } from '../src/renderer/ansi.js'
+import { visibleOf, widthOf } from '../src/renderer/ansi.js'
+import { ScreenRenderer } from '../src/renderer/screen.js'
 
 const reason = (mode) => `escalate sandbox to ${mode}: update the requested file`
 assert.equal(approvalSandboxMode({ reason: reason('danger-full-access') }), 'danger-full-access')
@@ -30,6 +31,50 @@ const genericRows = visibleOf(renderInlineApproval({ request: {
 } }, 1, [], 120).join('\n'))
 assert.doesNotMatch(genericRows, /Permission required/)
 assert.match(genericRows, /set workspace-write and allow once/)
+
+// Long edit previews must not push the actionable approval choices outside
+// the actual terminal frame, even with a draft in the composer or on resize.
+for (const [columns, rows, draft] of [[80, 24, ''], [80, 24, 'draft\n'.repeat(10)], [60, 12, ''], [40, 8, 'draft\n'.repeat(10)]]) {
+  const app = Object.assign(Object.create(TuiApp.prototype), {
+    agent: { session: { snapshotEvents: () => [] } },
+    pendingApproval: { request: { toolName: 'Edit', args: {
+      path: 'example.js',
+      old_str: Array.from({ length: 8 }, (_, i) => `old line ${i + 1}`).join('\n'),
+      new_str: Array.from({ length: 8 }, (_, i) => `new line ${i + 1}`).join('\n')
+    } } },
+    approvalChoice: 2, input: draft, cursor: draft.length, historyIndex: -1,
+    pendingImages: [], preferences: {}, queuedMessageEntries: () => []
+  })
+  const footer = app.buildFooter(columns, rows)
+  const frame = new ScreenRenderer({ columns, rows }).composeFrame([], footer)
+  const text = visibleOf(frame.screenLines.join('\n'))
+  assert.match(text, /1\..*once/, `${columns}x${rows}: allow-once choice must remain visible`)
+  assert.match(text, /2\..*workspace-write/, `${columns}x${rows}: session grant must remain visible`)
+  assert.match(text, /❯ 3\. (?:No|Deny)/, `${columns}x${rows}: selected deny choice must remain visible`)
+  assert.ok(footer.length <= rows - 1, `${columns}x${rows}: reserve a transcript row instead of clipping the footer`)
+  assert.ok(frame.screenLines.every(line => widthOf(visibleOf(line)) <= columns), `${columns}x${rows}: approval rows must not wrap`)
+  if (rows === 24 && !draft) {
+    assert.match(text, /old line/)
+    assert.match(text, /new line/)
+    assert.match(text, /….*diff lines/, 'a reduced preview must disclose omitted changes')
+  }
+  if (rows === 8) {
+    assert.match(text, /example\.js/, 'the shortest layout must still identify the edit target')
+  }
+}
+
+for (const [columns, rows] of [[80, 24], [60, 12], [40, 8]]) {
+  const panel = renderInlineApproval({ request: {
+    toolName: 'Edit', reason: reason('danger-full-access')
+  } }, 1, [], columns, undefined, rows - 4)
+  const text = visibleOf(panel.join('\n'))
+  assert.ok(panel.length <= rows - 4)
+  assert.match(text, /1\..*once/)
+  assert.match(text, /❯ 2\..*(?:Session: danger-full-access|danger-full-access for this session)/)
+  assert.match(text, /3\. (?:No|Deny)/)
+  assert.doesNotMatch(text, /workspace-write/)
+  assert.ok(panel.every(line => widthOf(visibleOf(line)) <= columns))
+}
 
 function host(initialMode = 'workspace-write', failSet = false) {
   const events = [{ type: 'sandbox/mode', data: { mode: initialMode } }, { type: 'permission/preset', data: { preset: initialMode } }]

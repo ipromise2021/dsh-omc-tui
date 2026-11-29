@@ -142,7 +142,9 @@ try:
     send("\x15")
     drain(0.3)
 
-    # 9. ask_user_question opens an interactive panel.
+    # 9. ask_user_question must reach the panel after replacing the startup Agent.
+    send("/clear\r")
+    assert wait_for("Session cleared. New session started.", 15), "new session did not start"
     send("question-panel\r")
     snapshot("question-request", 1.0)
     assert wait_for("Which execution mode", 15), "question panel did not open"

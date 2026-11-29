@@ -212,6 +212,7 @@ export function wrapWithSpans(text, columns) {
     let lineWidth = widthOf(line)
     while (lineWidth > width) {
       let cut = -1
+      let cutWidth = 0
       let acc = 0
       let budgetEnd = line.length
       for (const { segment, index } of graphemeSegments(line)) {
@@ -220,10 +221,13 @@ export function wrapWithSpans(text, columns) {
           budgetEnd = index
           break
         }
-        if (segment === ' ') cut = index
+        if (segment === ' ') {
+          cut = index
+          cutWidth = acc
+        }
         acc += w
       }
-      if (cut >= Math.floor(width / 2)) {
+      if (cut >= 0 && cutWidth >= Math.floor(width / 2)) {
         const head = line.slice(0, cut).trimEnd()
         const headTrimmedLen = head.length
         spans.push({
@@ -237,9 +241,9 @@ export function wrapWithSpans(text, columns) {
         let skip = 0
         while (cut + skip < line.length && /\s/.test(line[cut + skip])) skip += 1
         const nextStartInLine = cut + skip
+        lineWidth -= cutWidth + widthOf(line.slice(cut, nextStartInLine))
         lineSourceOffset += nextStartInLine
         line = line.slice(nextStartInLine)
-        lineWidth -= acc
       } else {
         // CJK / long word / unbreakable token: hard-wrap at width
         const head = line.slice(0, budgetEnd)
