@@ -5,6 +5,8 @@ import { userMessage } from '../core/events.js'
 import { renderMarkdownRows } from '../renderer/markdown.js'
 import { ANSI } from '../renderer/themes.js'
 
+const pendingSideQueries = new WeakMap()
+
 function commitBtwOutput(app, data, lines) {
   if (typeof app.appendLocalOutput === 'function') {
     app.appendLocalOutput(data, lines)
@@ -32,23 +34,31 @@ export async function handleBtw(app, line) {
     return
   }
 
-  app.message = 'asking side query (ephemeral context)…'
+  const sourceAgent = app.agent
+  const isCurrent = () => app.agent === sourceAgent
+  let pending = pendingSideQueries.get(app)
+  if (!pending || pending.agent !== sourceAgent) {
+    pending = { agent: sourceAgent, count: 0 }
+    pendingSideQueries.set(app, pending)
+  }
+  pending.count++
+  const pendingMessage = 'asking side query (ephemeral context)…'
+  app.message = pendingMessage
   app.scheduleRender()
 
-  const selection = currentModelSelection(app.agent, app.activeModel) ?? app.ctx.agentDefaultModel.currentSelection()
-  const tempSessionId = `side-${randomUUID()}`
-
   try {
+    const selection = currentModelSelection(sourceAgent, app.activeModel) ?? app.ctx.agentDefaultModel.currentSelection()
+    const tempSessionId = `side-${randomUUID()}`
     const { agent: tempAgent, dispose } = await app.ctx.agents.create({
       sessionId: tempSessionId,
       meta: {
-        cwd: currentWorkingDirectory(app.agent),
+        cwd: currentWorkingDirectory(sourceAgent),
         ephemeral: true,
-        parentSession: app.agent?.session?.header?.id,
+        parentSession: sourceAgent?.session?.header?.id,
         origin: 'subagent',
-        delegationDepth: (app.agent?.session?.header?.delegationDepth ?? 0) + 1
+        delegationDepth: (sourceAgent?.session?.header?.delegationDepth ?? 0) + 1
       },
-      agentOptions: { ...selection, ...(typeof app.agent?.model?.current !== 'function' && app.reasoningEffort !== undefined ? { reasoningEffort: app.reasoningEffort } : {}) },
+      agentOptions: { ...selection, ...(typeof sourceAgent?.model?.current !== 'function' && app.reasoningEffort !== undefined ? { reasoningEffort: app.reasoningEffort } : {}) },
       setup(agentCtx) {
         agentCtx.tools?.restrict?.({ allow: [] })
         agentCtx.tools?.guard?.(() => 'side query ephemeral agent cannot call tools')
@@ -58,8 +68,10 @@ export async function handleBtw(app, line) {
     let fullResponse = ''
     let cleanupEvent
     let cleanupStatus
+    let cleanupError
     let timeout
     try {
+      if (!isCurrent()) return
       await new Promise((resolve, reject) => {
         let settled = false
         const finish = (error) => {
@@ -78,6 +90,9 @@ export async function handleBtw(app, line) {
         cleanupStatus = app.ctx.on('agent/status', ({ agent: a, status }) => {
           if (a === tempAgent && (status === 'idle' || status === 'error')) finish()
         })
+        cleanupError = app.ctx.on('agent/error', ({ agent: a, error }) => {
+          if (a === tempAgent) finish(error instanceof Error ? error : new Error(String(error)))
+        })
         timeout = setTimeout(() => finish(new Error('side query timed out')), 120000)
         try {
           Promise.resolve(tempAgent.followup(userMessage([{ type: 'text', text: query }]))).catch(finish)
@@ -89,9 +104,11 @@ export async function handleBtw(app, line) {
       clearTimeout(timeout)
       cleanupEvent?.()
       cleanupStatus?.()
+      cleanupError?.()
       try { await dispose?.() } catch {}
     }
 
+    if (!isCurrent()) return
     if (fullResponse) {
       const columns = Math.max(60, process.stdout.columns || 100)
       const boxWidth = Math.max(32, Math.min(columns - 2, 100))
@@ -135,10 +152,16 @@ export async function handleBtw(app, line) {
       }, [`  ${ANSI.coral}✗ No response received for side query${ANSI.reset}`, ''])
     }
   } catch (err) {
+    if (!isCurrent()) return
     const text = `Side query failed: ${safe(err instanceof Error ? err.message : String(err))}`
     commitBtwOutput(app, { badge: '/btw', level: 'err', text }, [`  ${ANSI.coral}✗ ${text}${ANSI.reset}`, ''])
   } finally {
-    app.message = ''
-    app.scheduleRender()
+    pending.count--
+    const isLast = pending.count === 0 && pendingSideQueries.get(app) === pending
+    if (isLast) pendingSideQueries.delete(app)
+    if (isCurrent()) {
+      if (isLast && app.message === pendingMessage) app.message = ''
+      app.scheduleRender()
+    }
   }
 }

@@ -85,6 +85,47 @@ function resolveTuiConfig(config) {
   ]))
 }
 
+function prepareModelSelection(app, message) {
+  const agent = app.agent
+  const id = (app.modelSelectionRequestId ?? 0) + 1
+  app.modelSelectionRequestId = id
+  const operation = {
+    id,
+    agent,
+    message,
+    canActivate: () => app.agent === agent && (app.modelSelectionOperation?.id ?? 0) <= id,
+    activate() {
+      const previous = app.modelSelectionOperation
+      app.modelSelectionOperation = operation
+      if (message !== undefined) {
+        app.message = message
+        app.scheduleRender()
+      } else if (previous?.message && previous.agent === agent && app.message === previous.message) {
+        app.message = ''
+        app.scheduleRender()
+      }
+    },
+    isCurrent: () => app.agent === agent && app.modelSelectionOperation === operation
+  }
+  return operation
+}
+
+// Keep the outgoing handle stable until the active switch has finished
+// disposing it, including when the next request comes from a different command.
+async function runSessionSwitch(app, source, perform) {
+  if (app.sessionSwitchPromise) {
+    app.log('ok', 'session switch already in progress…', source)
+    app.scheduleRender()
+    return
+  }
+  app.sessionSwitchPromise = Promise.resolve().then(perform)
+  try {
+    return await app.sessionSwitchPromise
+  } finally {
+    app.sessionSwitchPromise = undefined
+  }
+}
+
 function isSubagentSession(record) {
   const sessionId = record?.header?.id ?? ''
   return record?.header?.origin === 'subagent' || /^(?:vision|side)-/.test(sessionId)
@@ -474,6 +515,7 @@ export class TuiApp {
     this.mcpCount = 0
     this.reasoningEffort = undefined
     this.activeModel = undefined // { provider, model } live override for the current session
+    this.modelSelectionOperation = undefined
     this.usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, contextWindow: undefined, recentInput: undefined }
     this.contextTokens = undefined
     this.gitStatus = { isGit: false, branch: '', dirty: false, ahead: 0, behind: 0 }
@@ -3680,8 +3722,13 @@ export class TuiApp {
   }
 
   async openEffortPicker() {
-    const liveModel = currentModelSelection(this.agent, this.activeModel) ?? this.ctx.agentDefaultModel.currentSelection()
+    const agent = this.agent
+    const operation = this.modelSelectionOperation
+    const liveModel = currentModelSelection(agent, this.activeModel) ?? this.ctx.agentDefaultModel.currentSelection()
     const metadata = await this.reasoningMetadata(liveModel.provider, liveModel.model)
+    if (this.agent !== agent || this.modelSelectionOperation !== operation) return
+    const current = currentModelSelection(agent, this.activeModel) ?? this.ctx.agentDefaultModel.currentSelection()
+    if (current.provider !== liveModel.provider || current.model !== liveModel.model) return
     const variants = metadata.entries
     if (variants.length === 0) {
       const identity = `${liveModel.provider}/${liveModel.model}`
@@ -3692,7 +3739,7 @@ export class TuiApp {
       }
       return
     }
-    const effort = typeof this.agent?.model?.current === 'function' ? liveModel.reasoningEffort : this.reasoningEffort
+    const effort = typeof agent?.model?.current === 'function' ? current.reasoningEffort : this.reasoningEffort
     let sel = variants.findIndex((v) => v.id.toLowerCase() === (effort ?? metadata.defaultEffort ?? 'high').toLowerCase())
     if (sel === -1) sel = 0
     this.variantPicker = {
@@ -4260,35 +4307,35 @@ export class TuiApp {
     const entry = picker?.entries[picker.selected]
     if (!entry) return
     this.modelPicker = undefined
-    this.message = 'switching model…'
-    this.scheduleRender()
+    const { agent, message, activate, isCurrent } = prepareModelSelection(this, 'switching model…')
+    activate()
     try {
       const metadata = await this.reasoningMetadata(entry.provider, entry.model)
+      if (!isCurrent()) return
       const variants = metadata.entries
-      if (variants.length === 0) {
-        await this.ctx.agentDefaultModel.saveSelection({ provider: entry.provider, model: entry.model })
-        this.agent?.model?.select?.({ provider: entry.provider, model: entry.model })
-        this.activeModel = { provider: entry.provider, model: entry.model }
-        this.reasoningEffort = undefined
-        this.log('ok', `${entry.provider}/${entry.model} (active now · new sessions default)`, '/model')
-        this.message = ''
-        this.scheduleRender()
-        return
-      }
-      const requestedEffort = typeof this.agent?.model?.current === 'function'
-        ? currentModelSelection(this.agent)?.reasoningEffort
+      const requestedEffort = typeof agent?.model?.current === 'function'
+        ? currentModelSelection(agent)?.reasoningEffort
         : this.reasoningEffort
       const supported = requestedEffort && variants.some((variant) => variant.id.toLowerCase() === requestedEffort.toLowerCase())
-      const effectiveEffort = supported ? requestedEffort : metadata.defaultEffort ?? variants[0]?.id
-      await this.ctx.agentDefaultModel.saveSelection({
+      let effectiveEffort
+      if (variants.length > 0) {
+        effectiveEffort = supported ? requestedEffort : metadata.defaultEffort ?? variants[0].id
+      }
+      const selection = {
         provider: entry.provider,
         model: entry.model,
         ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {})
-      })
-      this.agent?.model?.select?.({ provider: entry.provider, model: entry.model, ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}) })
+      }
+      await this.ctx.agentDefaultModel.saveSelection(selection)
+      if (!isCurrent()) return
+      agent?.model?.select?.(selection)
       this.activeModel = { provider: entry.provider, model: entry.model }
-      if (effectiveEffort) this.reasoningEffort = effectiveEffort
+      this.reasoningEffort = effectiveEffort
       this.log('ok', `${entry.provider}/${entry.model} (active now · new sessions default)`, '/model')
+      if (variants.length === 0) {
+        this.variantPicker = undefined
+        return
+      }
       let sel = variants.findIndex((v) => v.id.toLowerCase() === (effectiveEffort ?? 'high').toLowerCase())
       if (sel === -1) sel = 0
       this.variantPicker = {
@@ -4299,15 +4346,20 @@ export class TuiApp {
         selected: sel
       }
     } catch (error) {
-      this.log('error', error instanceof Error ? error.message : String(error), '/model')
+      if (isCurrent()) this.log('error', error instanceof Error ? error.message : String(error), '/model')
+    } finally {
+      if (isCurrent()) {
+        if (this.message === message) this.message = ''
+        this.scheduleRender()
+      }
     }
-    this.message = ''
-    this.scheduleRender()
   }
 
   async chooseVariant() {
     const picker = this.variantPicker
     if (!picker) return
+    const { agent, activate, isCurrent } = prepareModelSelection(this)
+    activate()
     const chosen = picker.entries[picker.selected]?.id ?? 'default'
     try {
       await this.ctx.agentDefaultModel.saveSelection({
@@ -4315,21 +4367,26 @@ export class TuiApp {
         model: picker.model,
         reasoningEffort: chosen
       })
-      this.agent?.model?.select?.({ provider: picker.provider, model: picker.model, reasoningEffort: chosen })
+      if (!isCurrent()) return
+      agent?.model?.select?.({ provider: picker.provider, model: picker.model, reasoningEffort: chosen })
       this.variantPicker = undefined
       this.activeModel = { provider: picker.provider, model: picker.model }
       this.reasoningEffort = chosen
       this.log('ok', `effort: ${chosen.toUpperCase()} (new sessions default)`, '/effort')
     } catch (error) {
-      this.log('error', error instanceof Error ? error.message : String(error), '/effort')
+      if (isCurrent()) this.log('error', error instanceof Error ? error.message : String(error), '/effort')
     }
-    this.scheduleRender()
+    if (isCurrent()) this.scheduleRender()
   }
 
   async chooseEffort(effort) {
-    const selection = currentModelSelection(this.agent, this.activeModel) ?? this.ctx.agentDefaultModel.currentSelection()
+    const { agent, canActivate, activate, isCurrent } = prepareModelSelection(this)
+    const selection = currentModelSelection(agent, this.activeModel) ?? this.ctx.agentDefaultModel.currentSelection()
     try {
       const metadata = await this.reasoningMetadata(selection.provider, selection.model)
+      if (!canActivate()) return
+      const current = currentModelSelection(agent, this.activeModel) ?? this.ctx.agentDefaultModel.currentSelection()
+      if (current.provider !== selection.provider || current.model !== selection.model) return
       const chosen = metadata.entries.find((entry) => entry.id.toLowerCase() === String(effort).toLowerCase())?.id
       if (!chosen) {
         const identity = `${selection.provider}/${selection.model}`
@@ -4341,19 +4398,21 @@ export class TuiApp {
         }
         throw new Error(`${effort} is not supported by ${identity}; available: ${metadata.entries.map((entry) => entry.id).join(', ')}`)
       }
+      activate()
       await this.ctx.agentDefaultModel.saveSelection({
         provider: selection.provider,
         model: selection.model,
         reasoningEffort: chosen
       })
-      this.agent?.model?.select?.({ provider: selection.provider, model: selection.model, reasoningEffort: chosen })
+      if (!isCurrent()) return
+      agent?.model?.select?.({ provider: selection.provider, model: selection.model, reasoningEffort: chosen })
       this.effortPicker = undefined
       this.reasoningEffort = chosen
       this.log('ok', `${this.reasoningEffort} (new sessions default)`, '/effort')
     } catch (error) {
-      this.log('error', error instanceof Error ? error.message : String(error), '/effort')
+      if (canActivate()) this.log('error', error instanceof Error ? error.message : String(error), '/effort')
     }
-    this.scheduleRender()
+    if (isCurrent()) this.scheduleRender()
   }
 
   async openProviderPanel() {
@@ -5136,6 +5195,8 @@ export class TuiApp {
   }) {
     this.handle = handle
     this.agent = handle.agent
+    this.modelSelectionOperation = undefined
+    this.variantPicker = undefined
     this.skillOverrideDisposers = skillOverrideDisposers ?? new Map()
     this.presetName = presetName
     this.reasoningEffort = reasoningEffort
@@ -5262,23 +5323,9 @@ export class TuiApp {
     }
   }
 
-  // Session switches are single-flight: two concurrent switches can each read
-  // the same previous handle and strand the loser's agent, which then never
-  // disposes its loop, overrides or guards.
   async startNewSession(options = {}) {
-    if (this.sessionSwitchPromise) {
-      this.log('ok', 'session switch already in progress…', options?.source ?? '/new')
-      this.scheduleRender()
-      return
-    }
-    // Resolve through the prototype so partial test doubles (which copy only the
-    // methods they exercise) still run the real switch implementation.
-    this.sessionSwitchPromise = TuiApp.prototype.performSessionSwitch.call(this, options)
-    try {
-      return await this.sessionSwitchPromise
-    } finally {
-      this.sessionSwitchPromise = undefined
-    }
+    return runSessionSwitch(this, options.source ?? '/new',
+      () => TuiApp.prototype.performSessionSwitch.call(this, options))
   }
 
   async performSessionSwitch({ presetId, source = '/new' } = {}) {
@@ -6280,6 +6327,11 @@ export class TuiApp {
     if (!record) return
     picker.loaded = true
     this.picker = undefined
+    return runSessionSwitch(this, '/resume',
+      () => TuiApp.prototype.performResumeSession.call(this, record))
+  }
+
+  async performResumeSession(record) {
     this.input = ''
     this.cursor = 0
     this.message = `resuming ${record.header.id.slice(-4)}…`
