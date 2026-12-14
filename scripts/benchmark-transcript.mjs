@@ -12,6 +12,7 @@ const columns = numberArg('columns', 120)
 const turns = numberArg('turns', 60)
 const iterations = numberArg('iterations', 15)
 const events = transcriptBenchmarkEvents(turns)
+const warm = process.argv.includes('--warm')
 
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b)
@@ -19,6 +20,9 @@ function median(values) {
 }
 
 function measure(options = {}) {
+  if (warm) Object.assign(options, {
+    markdownCache: new WeakMap(), callCache: new WeakMap(), activityCache: new WeakMap()
+  })
   projectTranscript(events, columns, options)
   const samples = []
   let document
@@ -41,6 +45,7 @@ const blockCounts = collapsed.document.blocks.reduce((counts, block) => {
 console.log(JSON.stringify({
   fixture: 'synthetic durable event mix (no user content)',
   columns,
+  warm,
   turns,
   iterations,
   eventCount: events.length,

@@ -18,7 +18,7 @@ export function handleStatus(app) {
   const sessionTitle = app.agent?.session?.title?.title || 'new session'
   const events = sessionEvents(app.agent?.session)
   const turns = events.filter((e) => e.type === 'turn/start').length
-  const perm = app.permissionName ?? currentPermissionPreset(app.ctx.permissionPresets, app.agent?.session) ?? 'workspace-write'
+  const perm = currentPermissionPreset(app.ctx.permissionPresets, app.agent?.session) ?? app.permissionName ?? 'unknown'
 
   const usage = app.usage ?? {}
   const cw = usage.contextWindow || 200000

@@ -4,22 +4,26 @@
 
 ---
 
-## 未发布 · 2026-11-28
+## v0.2.19 · 2026-12-15（GitHub）
+
+- **Harness 适配**　支持 DSH `0.3.0-rc.2` 的会话读取、预设注册和 PTC 工具，兼容 `0.2.2-rc.5` 和 `0.2.3-alpha.2`。新版 DSH 推荐使用 Node.js `24.22.3`。
+- **会话与权限**　隔离切换会话后的异步更新，按 Harness 当前权限刷新显示，避免新会话继承过期的权限档位。
+- **终端交互**　计划审批支持 Markdown 翻页、原文查看和自定义反馈。保留已完成清单至下一回合，修复粘贴、中文输入和窄屏审批问题。
+- **长会话**　复用工具摘要和展开布局，减少流式输出时重复处理历史记录的开销。
+- **回归验证**　三版真实启动、Harness 集成、24 组 PTY 和两条跨版本恢复路径均通过。PTY 使用本地模拟模型响应，详见[兼容性契约](HARNESS_COMPATIBILITY.md)。
+
+### 2026-11-28
 
 - **Harness `0.2.3-alpha.2`**：新增 DSH alpha 与 Cordis `4.2.0-alpha.1` peer 范围；alpha.2 运行环境遵循官方 `^24.22.3 || >=26.13.1`。
 - **工作区目录刷新**：监听新的 `workspace-root/change`，使 Host 切换目录后同步刷新技能、Git、文件候选和 Shell 历史；保留旧版事件支持。
 - **工具错误诊断**：兼容执行结果 `error.info` 的结构化错误码/名称，同时保留 durable 事件的扁平错误字段及原始详情。
 - **真实运行回归**：独立 SystemPrompt 测试组合先挂载 Session projection；四 preset 目录检查适配新版单一 `cordis_inspect` 工具名，继续检查旧版兼容和重复注册。实际验证范围见 `HARNESS_COMPATIBILITY.md`。
-- **发布状态**：源码安装默认推荐 DSH `0.2.2-rc.5`，保留 alpha.2 兼容；本轮改动未发布，npm 的 `0.2.18` 不包含这些改动。
 
----
-
-## 未发布 · 2026-11-14
+### 2026-11-14
 
 - **DSH `0.2.2-rc.3` 适配**：peer 范围加入新版 rc；模型与 effort 通过官方 `agent.model.current/select` 读取和持久化，新版停止覆盖 `agent/request` 路由。状态栏、effort 选择器与旁路 Agent 服从官方 pending selection，避免本地旧 effort 覆盖已清除或更新的选择。
 - **preset 兼容**：按导出能力检测旧 `list-agents` 插件；完整 preset 开启新版子 Agent 模型选择和发现，保留旧版配置；移除新版已拒绝的根 `tools.mode`，继承 `DSH_TOOLS_MODE` 不再阻止启动。
 - **运行与 PTY 回归**：新增真实 `AgentModel` / Session projection 的 pending 选择与 effort 清除重放；PTY 覆盖实际 PTC 程序执行、四 preset 工具目录及未请求的选择恢复。完整套件按测试环境保存独立日志，便于核对版本和失败原因。实际验证范围见 `HARNESS_COMPATIBILITY.md`。
-- **发布状态**：版本号仍为 `0.2.18`，本次改动尚未发布；npm 安装示例继续固定旧版已发布组合，新版需使用源码。
 
 ---
 

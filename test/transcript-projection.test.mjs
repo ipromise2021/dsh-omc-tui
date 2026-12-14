@@ -21,6 +21,26 @@ import { ANSI, THEMES } from '../src/renderer/themes.js'
   }
 }
 
+// Repeated projection may reuse immutable tool details, but not the placement
+// of the old block or a stale result after a late tool completion.
+{
+  const call = { seq: 1, type: 'tool/call', time: 100, data: { name: 'bash', callId: 'foo', arguments: '{"command":"pwd"}' } }
+  const events = [call, { seq: 2, type: 'step/end', time: 200 }]
+  const activityCache = new WeakMap()
+  const expandedKeys = new Set(['activity-foo'])
+  const options = { expandedKeys, activityCache }
+  const first = projectTranscript(events, 80, options)
+  const second = projectTranscript(events, 80, { ...options, welcomeRows: ['welcome'] })
+  assert.equal(second.blocks.at(-1).rows, first.blocks[0].rows)
+  assert.equal(first.blocks[0].startRow, 0)
+  assert.equal(second.blocks.at(-1).startRow, 1)
+  events.push({ seq: 3, type: 'tool/result', time: 300, data: { callId: 'foo', message: { content: 'late answer' } } })
+  for (const state of [{}, { focusedBlockKey: 'activity-foo' }, { ANSI: { ...THEMES.mono } }, { expandedKeys: new Set() }]) {
+    const input = { expandedKeys, ...state }
+    assert.deepEqual(projectTranscript(events, 45, { ...input, activityCache }), projectTranscript(events, 45, input))
+  }
+}
+
 // A word break can consume much less than the width scanned on the first row.
 {
   const input = '你好吗 ghijklmnopqrs'
@@ -413,7 +433,12 @@ const stableDoc = projectTranscript(singleToolEvents, 80)
 const liveTailDoc = projectTranscript([], 80, {
   activeStream: { text: 'Only the active tail is projected again.' }
 })
+const tailBeforeMerge = structuredClone(liveTailDoc)
 const mergedStreamDoc = mergeTranscriptDocuments([stableDoc, liveTailDoc])
+assert.deepEqual(liveTailDoc, tailBeforeMerge, 'stream projection must not rewrite original block positions')
+assert.equal(mergedStreamDoc.blocks[stableDoc.blocks.length].startRow, stableDoc.rows.length)
+assert.equal(mergeTranscriptDocuments([stableDoc, projectTranscript([])]), stableDoc)
+
 assert.ok(mergedStreamDoc.rows.join('\n').includes('File contents are read.'), 'Merged document keeps stable history rows')
 assert.ok(mergedStreamDoc.rows.join('\n').includes('Only the active tail is projected again.'), 'Merged document appends the live tail')
 

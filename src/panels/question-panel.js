@@ -1,4 +1,5 @@
-import { safe, shorten, widthOf, wrap } from '../renderer/ansi.js'
+import { renderMarkdownDocument } from '../renderer/markdown.js'
+import { safe, shorten, truncateAnsi, widthOf, wrap } from '../renderer/ansi.js'
 import { ANSI as defaultAnsi } from '../renderer/themes.js'
 
 const CURSOR_MARKER = '\u200c'
@@ -89,18 +90,20 @@ export function renderQuestionPanel(panel, question, columns, rows, ANSI = defau
   }
 
   const options = Array.isArray(question?.options) ? question.options : []
+  const review = question?.intent?.kind === 'plan-review' && question.detail
   const choiceCount = options.length + 1
-  const optionCapacity = Math.max(2, Math.min(6, Math.floor((rows - 10) / 2)))
+  const optionCapacity = review ? choiceCount : Math.max(2, Math.min(6, Math.floor((rows - 10) / 2)))
   const start = Math.min(Math.max(0, panel.selected - optionCapacity + 1), Math.max(0, choiceCount - optionCapacity))
   const end = Math.min(choiceCount, start + optionCapacity)
 
-  const lines = [
+  const heading = `  ${ANSI.ink}${ANSI.bold}${shorten(safe(question?.question ?? ''), Math.max(8, columns - 6))}${ANSI.reset}`
+  const lines = review ? [heading] : [
     tabRow,
     '',
-    `  ${ANSI.ink}${ANSI.bold}${shorten(safe(question?.question ?? ''), Math.max(30, columns - 6))}${ANSI.reset}${isMulti ? `  ${ANSI.dim}(select all that apply)${ANSI.reset}` : ''}`,
+    `${heading}${isMulti ? `  ${ANSI.dim}(select all that apply)${ANSI.reset}` : ''}`,
     ''
   ]
-  if (question?.detail) {
+  if (question?.detail && !review) {
     const detailLines = wrap(safe(question.detail), Math.max(30, columns - 6)).slice(0, 2)
     lines.push(...detailLines.map((line) => `  ${ANSI.dim}${line}${ANSI.reset}`))
     lines.push('')
@@ -162,7 +165,7 @@ export function renderQuestionPanel(panel, question, columns, rows, ANSI = defau
         lines.push(`  ${ANSI.dim}${num}${ANSI.reset} ${ANSI.answer}${labelText}${ANSI.reset}`)
       }
     }
-    if (option?.description) {
+    if (option?.description && !review) {
       const descWrapped = wrap(safe(option.description), Math.max(20, columns - 10)).slice(0, 2)
       for (const dline of descWrapped) {
         lines.push(`    ${current ? ANSI.detail : ANSI.dim}${dline}${ANSI.reset}`)
@@ -171,6 +174,31 @@ export function renderQuestionPanel(panel, question, columns, rows, ANSI = defau
   }
   if (choiceCount > end - start) {
     lines.push(`  ${ANSI.dim}… ${choiceCount - (end - start)} more choices${ANSI.reset}`)
+  }
+  if (review) {
+    const width = Math.max(8, columns - 4)
+    const raw = Boolean(panel.planRaw)
+    let layout = panel.planLayout
+    if (!layout || layout.question !== question || layout.width !== width || layout.ANSI !== ANSI || layout.raw !== raw) {
+      const text = safe(question.detail)
+      const content = raw ? wrap(text, width) : renderMarkdownDocument(text, width, ANSI.ink, ANSI).rows
+      layout = { question, width, ANSI, raw, content }
+      if (panel.planLayout?.question !== question) panel.planOffset = 0
+      panel.planLayout = layout
+    }
+    // Keep the decision and optional feedback editor below the scrollable plan.
+    const size = Math.max(1, rows - lines.length - 1)
+    const max = Math.max(0, layout.content.length - size)
+    const offset = Math.min(max, Math.max(0, panel.planOffset ?? 0))
+    panel.planOffset = offset
+    panel.planPageSize = size
+    const page = layout.content.slice(offset, offset + size).map(line => `  ${line}${ANSI.reset}`)
+    const range = `${offset + 1}–${offset + page.length}/${layout.content.length}`
+    const hint = panel.customEditing ? '' : ` · v ${raw ? 'preview' : 'source'}`
+    page.push(`  ${ANSI.muted}PgUp/PgDn · ${range}${hint}${ANSI.reset}`)
+    lines.splice(1, 0, ...page)
+    if (panel.inputCursor) panel.inputCursor.row += page.length
+    return lines.map(line => truncateAnsi(line, columns))
   }
   lines.push('')
   const quickSelect = options.length > 0 ? ` · 1-${Math.min(9, options.length)} quick select` : ''

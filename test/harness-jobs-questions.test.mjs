@@ -1,3 +1,4 @@
+import { installSessions, createSession } from './fixtures/harness-session.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
@@ -18,7 +19,6 @@ async function loadOptional(name) {
 }
 
 const { Context } = await load('cordis')
-const { Session } = await load('dsh-session')
 const { createScope } = await loadOptional('dsh-scope') ?? {}
 const { default: LocalJobs } = await loadOptional('dsh-jobs-local') ?? {}
 const { default: UserQuestions } = await loadOptional('dsh-user-questions') ?? {}
@@ -28,11 +28,11 @@ const questionsTestOptions = { skip: !createScope || !UserQuestions ? 'runtime h
 async function createHarness(t, service) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  await ctx.plugin((await load('dsh-session-projection')).default)
+  await installSessions(ctx)
   await ctx.plugin((await load('dsh-agent')).default)
   await ctx.plugin(service, {})
   const createAgent = async (id) => {
-    const agent = { id, session: Session.create(id), status: 'idle' }
+    const agent = { id, session: await createSession(ctx, id), status: 'idle' }
     const scope = createScope(ctx, agent)
     agent.ctx = scope.ctx
     await ctx.agents.register(agent)
@@ -176,4 +176,24 @@ test('Switching sessions moves a legacy question provider to the new agent conte
   assert.deepEqual([...registered.keys()], ['legacy-first'])
   app.commitSessionState({ handle: second })
   assert.deepEqual([...registered.keys()], ['legacy-second'])
+})
+
+test('effective Harness permissions follow sandbox policy changes after a named preset', async (t) => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await installSessions(ctx)
+  await ctx.plugin((await load('dsh-agent')).default)
+  ctx.provide('shell', { sandboxMode: 'workspace-write' })
+  await ctx.plugin((await load('dsh-user-approval')).default, { policy: 'ask' })
+  await ctx.plugin((await load('dsh-permission-presets')).default, { presets: {
+    'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+    'read-only': { sandbox: 'read-only', approval: 'ask' }
+  } })
+  const session = await createSession(ctx, 'tui-permissions')
+  const app = Object.assign(Object.create(TuiApp.prototype), { ctx, agent: { session }, scheduleRender() {} })
+  ctx.on('session/event', (source, event) => app.onSessionEvent(source, event))
+  session.append('permission/preset', { preset: 'workspace-write' })
+  session.append('sandbox/mode', { mode: 'read-only' })
+  assert.equal(ctx.permissionPresets.current(session), 'read-only')
+  assert.equal(app.permissionName, 'read-only')
 })

@@ -87,7 +87,8 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
     ANSI = defaultAnsi,
     focusedBlockKey = undefined,
     welcomeRows = [],
-    markdownCache
+    markdownCache,
+    activityCache
   } = options
 
   const contentWidth = Math.max(20, columns - 2)
@@ -123,7 +124,7 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
   }
 
   // First group events into semantic items (activity spans, user messages, etc.)
-  const groupedItems = groupActivitySpans(events)
+  const groupedItems = groupActivitySpans(events, options.callCache)
   let turnHeaderPrinted = Boolean(options.suppressTurnHeader)
   let lastTurnStartTime = undefined
 
@@ -141,7 +142,15 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
       const summary = span.summary
       const totalCalls = span.calls.length
 
-      const rows = []
+      // Late results can extend a closed span. Reuse only the rendered content
+      // of an identical durable span, never its position in a previous layout.
+      const cached = isExpanded && activityCache?.get(span.events[0])
+      if (cached && cached.width === contentWidth && cached.theme === ANSI && cached.focus === isFocused
+        && cached.state === span.state && cached.block.summary === summary.summaryText
+        && cached.events.length === span.events.length && cached.events.every((event, i) => event === span.events[i])) {
+        addBlock({ ...cached.block })
+        continue
+      }
       const detailRows = []
       const logicalLines = []
 
@@ -151,7 +160,6 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
       const statusIcon = span.state === 'failed' ? `${ANSI.coral}✗${ANSI.reset}` : (span.state === 'aborted' ? `${ANSI.dim}∅${ANSI.reset}` : '⚙')
 
       const summaryRow = `${focusMarker}${ANSI.detail}${statusIcon} ${summary.summaryText} ${ANSI.dim}${expandHint}${ANSI.reset}`
-      rows.push(summaryRow)
       detailRows.push(summaryRow)
       logicalLines.push(summary.summaryText)
 
@@ -308,19 +316,24 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
         }
       }
 
-      rows.push('')
       detailRows.push('')
 
-      addBlock({
+      const block = {
         key: blockKey,
         kind: 'activity',
         startSeq: span.startSeq,
         endSeq: span.endSeq,
         collapsed: !isExpanded,
         summary: summary.summaryText,
-        rows: isExpanded ? detailRows : [summaryRow, ''],
+        rows: detailRows,
         logicalLines
-      })
+      }
+      if (isExpanded && span.state !== 'live') {
+        activityCache?.set(span.events[0], {
+          events: span.events, width: contentWidth, theme: ANSI, focus: isFocused, state: span.state, block
+        })
+      }
+      addBlock(block)
       continue
     }
 
@@ -879,18 +892,25 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
  * complete transcript for each delta.
  */
 export function mergeTranscriptDocuments(documents = []) {
-  const blocks = []
-  const flatRows = []
-  const layoutMap = []
-
-  for (const document of documents) {
-    if (!document) continue
-    for (const block of document.blocks || []) blocks.push(block)
-    flatRows.push(...(document.rows || []))
-    layoutMap.push(...(document.layoutMap || []))
+  // Each section has already been normalized and has no trailing blank.
+  // Only appended blocks need new offsets. Leave both inputs reusable.
+  const parts = documents.filter(doc => doc?.blocks?.length)
+  if (parts.length === 0) return { blocks: [], rows: [], layoutMap: [], totalLines: 0 }
+  if (parts.length === 1) return parts[0]
+  const blocks = parts[0].blocks.slice()
+  let offset = parts[0].rows.length
+  for (const part of parts.slice(1)) {
+    for (const block of part.blocks) {
+      blocks.push({ ...block, startRow: block.rowCount ? block.startRow + offset : 0 })
+    }
+    offset += part.rows.length
   }
-
-  return finalizeTranscriptDocument(blocks, flatRows, layoutMap)
+  return {
+    blocks,
+    rows: [].concat(...parts.map(part => part.rows)),
+    layoutMap: [].concat(...parts.map(part => part.layoutMap)),
+    totalLines: offset
+  }
 }
 
 function finalizeTranscriptDocument(blocks, flatRows, layoutMap) {

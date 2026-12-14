@@ -11,7 +11,7 @@ import { ImageParser, formatImageBytes, pngDimensions, jpegDimensions, imageDime
 import { registerVisionRouter } from './vision-router.js'
 import { registerBrowserLease } from './browser-lease.js'
 import { createDangerGuard } from './core/danger-guard.js'
-import { currentAgentPreset, currentModelSelection, currentPermissionPreset, currentWorkingDirectory, sessionEvents, toolResultError, toolResultFailure } from './core/session-events.js'
+import { currentAgentPreset, currentModelSelection, currentPermissionPreset, currentWorkingDirectory, readSessionEvents, sessionEvents, toolResultError, toolResultFailure } from './core/session-events.js'
 import {
   THEMES,
   defaultTheme,
@@ -545,6 +545,8 @@ export class TuiApp {
     this.renderPending = false
     this.baseTranscriptDocument = undefined
     this.transcriptMarkdownCache = new WeakMap()
+    this.toolCallSummaryCache = new WeakMap()
+    this.transcriptActivityCache = new WeakMap()
     this.baseTranscriptColumns = undefined
     this.needsLiveProjection = false
     this.transcriptProjectionPending = false
@@ -746,7 +748,7 @@ export class TuiApp {
         meta: { cwd: process.cwd(), agentPreset: requestedPreset },
         agentOptions: { ...selection },
         setup: async (agentCtx, agent) => {
-          await this.ctx.agentPresets.mount(agentCtx, currentAgentPreset(agent.session, requestedPreset))
+          await this.ctx.agentPresets.mount(agentCtx, currentAgentPreset(agent.session, requestedPreset, await readSessionEvents(agent.session)))
           skillOverrideDisposers = registerTuiSkillOverrides(agentCtx, this.preferences?.disabledSkills ?? DEFAULT_DISABLED_SKILLS)
         }
       }
@@ -781,7 +783,7 @@ export class TuiApp {
       this.reasoningEffort = (isResumed ? currentModelSelection(agent) : selection)?.reasoningEffort
       this.attachRequestOverride(agent)
       this.dangerGuardDispose = await this.createDangerGuardDisposer(agent)
-      const initialEvents = sessionEvents(agent.session)
+      const initialEvents = await readSessionEvents(agent.session)
       if (isResumed && initialEvents.length > 200) {
         startupResumeAgent = agent
         this.historyStartIndex = initialEvents.length - 200
@@ -1571,6 +1573,8 @@ export class TuiApp {
       focusedBlockKey: this.focusedBlockKey,
       welcomeRows: welcome,
       markdownCache: this.transcriptMarkdownCache,
+      callCache: this.toolCallSummaryCache,
+      activityCache: this.transcriptActivityCache,
       autoRecap: this.preferences?.autoRecap ?? true
     }
 
@@ -1630,9 +1634,10 @@ export class TuiApp {
   commitUnprintedEvents() {
     if (!this.agent) return
     const allEvents = sessionEvents(this.agent?.session)
-    const unprinted = allEvents.filter((e) => e.seq > (this.lastCommittedSeq ?? 0) && e.seq >= this.viewClearedSeq)
-    if (unprinted.length === 0) return
-    this.lastCommittedSeq = allEvents[allEvents.length - 1]?.seq ?? this.lastCommittedSeq
+    const firstSeq = Math.max((this.lastCommittedSeq ?? 0) + 1, this.viewClearedSeq ?? 0)
+    const lastSeq = allEvents.at(-1)?.seq
+    if (lastSeq == null || lastSeq < firstSeq) return
+    this.lastCommittedSeq = lastSeq
 
     if (this.screenRenderer?.isAltScreen) {
       this.queueTranscriptProjection()
@@ -1640,7 +1645,9 @@ export class TuiApp {
     }
 
     const columns = Math.max(60, process.stdout.columns || 100)
-    const toolEventsOnly = unprinted.filter((e) => 
+    // The durable log is ordered. Only walk back to the previous flush.
+    const start = allEvents.findLastIndex(event => event.seq < firstSeq) + 1
+    const toolEventsOnly = allEvents.slice(start).filter((e) =>
       e.type === 'tool/call' || e.type === 'tool/result' || 
       e.type === 'approval/asked' || e.type === 'approval/decided' || 
       e.type === 'hook/invoked' || e.type === 'hook/result' ||
@@ -1879,6 +1886,7 @@ export class TuiApp {
     if (session !== this.agent?.session) return
     switch (event.type) {
       case 'turn/start':
+        if (this.jobPanel) void this.refreshJobsPanel()
         // Queued turns can begin without another agent/status transition.
         this.onStatus('running')
         break
@@ -1926,7 +1934,7 @@ export class TuiApp {
           const resultCallId = toolCallId(event.data)
           let toolName = event.data?.name
           if (!toolName && resultCallId !== undefined) {
-            const toolCall = [...sessionEvents(session)].reverse().find((entry) => {
+            const toolCall = sessionEvents(session).findLast((entry) => {
               if (entry.type !== 'tool/call') return false
               const callId = entry.data?.callId ?? entry.data?.id
               return callId === resultCallId
@@ -1943,7 +1951,10 @@ export class TuiApp {
         if (event.data.contextWindow) this.usage.contextWindow = event.data.contextWindow
         break
       case 'permission/preset':
-        this.permissionName = event.data.preset
+      case 'sandbox/mode':
+      case 'approval/policy':
+        this.permissionName = currentPermissionPreset(this.ctx?.permissionPresets, session)
+          ?? (event.type === 'permission/preset' ? event.data.preset : this.permissionName)
         break
       case 'agent-preset/selected':
         this.presetName = event.data.agentPreset
@@ -2930,6 +2941,15 @@ export class TuiApp {
     this.finishQuestion(undefined, { answers: panel.answers.filter(Boolean) })
   }
 
+  scrollPlanReview(delta, page = false) {
+    const panel = this.questionPanel
+    if (!panel || this.currentQuestion()?.intent?.kind !== 'plan-review') return false
+    const step = page ? Math.max(1, (panel.planPageSize ?? 1) - 1) : 1
+    panel.planOffset = Math.max(0, (panel.planOffset ?? 0) + delta * step)
+    this.scheduleRender(true)
+    return true
+  }
+
   handleQuestionToken(value) {
     const panel = this.questionPanel
     if (!panel) return
@@ -2952,6 +2972,13 @@ export class TuiApp {
       if (this.agent?.status === 'running') {
         this.agent.cancel({ kind: 'user' })
       }
+      this.scheduleRender()
+      return
+    }
+
+    if (question?.intent?.kind === 'plan-review' && !panel.customEditing && value === 'v') {
+      panel.planRaw = !panel.planRaw
+      panel.planOffset = 0
       this.scheduleRender()
       return
     }
@@ -3163,7 +3190,7 @@ export class TuiApp {
     try {
       const names = service?.names ?? []
       if (names.length === 0) return
-      const current = this.permissionName ?? currentPermissionPreset(service, this.agent.session)
+      const current = currentPermissionPreset(service, this.agent.session) ?? this.permissionName
       // Known presets rotate in safety order; anything the profile adds rotates
       // last so an unrecognized name can never shift the fixed cycle.
       const ordered = [
@@ -5360,7 +5387,6 @@ export class TuiApp {
   async performSessionSwitch({ presetId, source = '/new' } = {}) {
     const isNewSession = source !== '/preset'
     const id = presetId ?? this.presetName ?? this.ctx.agentPresets.defaultId
-    const permissionName = isNewSession ? this.permissionName : undefined
     this.message = isNewSession ? 'starting new session…' : `switching preset · ${id}…`
     this.scheduleRender()
     let candidate
@@ -5381,11 +5407,15 @@ export class TuiApp {
       })
       candidate = { agent, dispose }
       candidateSkillOverrides = skillOverrideDisposers ?? new Map()
-      if (permissionName) {
-        this.ctx.permissionPresets.set(agent.session, permissionName)
+      if (isNewSession) {
+        const service = this.ctx.permissionPresets
+        const sourceSession = this.agent?.session ?? this.handle?.agent?.session
+        const permissionName = currentPermissionPreset(service, sourceSession) ?? this.permissionName
+        // "custom" describes a combination of policies, never a writable preset.
+        if (permissionName && permissionName !== 'custom') service.set(agent.session, permissionName)
       }
       const candidatePresetName = this.ctx.agentPresets.composedPreset(agent.ctx) ?? id
-      const candidateEvents = sessionEvents(agent.session)
+      const candidateEvents = await readSessionEvents(agent.session)
       const candidatePermissionName = permissionFromEvents(candidateEvents, currentPermissionPreset(this.ctx.permissionPresets, agent.session))
       const candidateUsage = foldUsage(candidateEvents)
       candidateRequestOverrideDispose = this.createRequestOverride(agent)
@@ -5618,37 +5648,36 @@ export class TuiApp {
 
   taskPlanSnapshots() {
     const session = this.agent?.session
+    const cached = this.taskPlanCache
+    const seq = session?.seq
+    if (cached && cached.session === session && Number.isInteger(seq) && cached.seq === seq) return cached.plan
     const events = sessionEvents(session)
     const last = events.at(-1)
-    const cached = this.taskPlanCache
-    if (cached?.session === session && cached.length === events.length && cached.lastSeq === last?.seq) return cached.plan
-    let latest = { seen: false, available: false, tasks: [] }
-    let durable = { seen: false, available: false, tasks: [] }
-    for (const event of events) {
-      // `todo/write` is the Harness-owned, whole-list snapshot. Prefer it to
-      // source-code parsing so status changes update the statusline and Tasks
-      // panel as soon as the tool writes its durable event.
+    if (cached && cached.session === session && cached.length === events.length && cached.lastSeq === last?.seq) return cached.plan
+    let plan = { seen: false, available: false, tasks: [] }
+    // Harness retains the last checklist through turn/end, then clears it at
+    // turn/start. Never revive an older turn via the legacy PTC fallback.
+    for (let index = events.length - 1; index >= 0; index--) {
+      const event = events[index]
+      if (event.type === 'turn/start') break
       if (event.type === 'todo/write' && Array.isArray(event.data?.todos)) {
-        durable = {
+        plan = {
           seen: true,
           available: true,
           tasks: event.data.todos.map((todo) => ({ content: todo.content, status: todo.status }))
         }
-        continue
+        break
       }
-      if (event.type !== 'tool/call' || !/^run_?code$/i.test(String(event.data?.name ?? ''))) continue
+      if (plan.seen || event.type !== 'tool/call' || !/^run_?code$/i.test(String(event.data?.name ?? ''))) continue
       const rawArgs = event.data?.arguments ?? event.data?.args
-      let args = {}
       try {
-        args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs ?? {}
+        const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs
+        plan = todoPlanFromRunCode(args?.code ?? args?.script ?? args?.source)
       } catch {
         continue
       }
-      const plan = todoPlanFromRunCode(args?.code ?? args?.script ?? args?.source)
-      if (plan.seen) latest = plan
     }
-    const plan = durable.seen ? durable : latest
-    this.taskPlanCache = { session, length: events.length, lastSeq: last?.seq, plan }
+    this.taskPlanCache = { session, seq, length: events.length, lastSeq: last?.seq, plan }
     return plan
   }
 
@@ -6441,7 +6470,7 @@ export class TuiApp {
           // session may have selected another preset after its frozen header
           // was created; project those events without a second disk query.
           const presetReadAt = performance.now()
-          requestedPreset = currentAgentPreset(agent.session, requestedPreset)
+          requestedPreset = currentAgentPreset(agent.session, requestedPreset, await readSessionEvents(agent.session))
           this.resumePhase?.('preset-read', presetReadAt, requestedPreset)
           await this.ctx.agentPresets.mount(agentCtx, requestedPreset)
           skillOverrideDisposers = registerTuiSkillOverrides(agentCtx, this.preferences?.disabledSkills ?? DEFAULT_DISABLED_SKILLS)
@@ -6453,7 +6482,7 @@ export class TuiApp {
       const candidateReasoningEffort = currentModelSelection(agent)?.reasoningEffort
       this.resumePhase?.('agents-resume', resumeAt)
       const foldAt = performance.now()
-      const candidateEvents = sessionEvents(agent.session)
+      const candidateEvents = await readSessionEvents(agent.session)
       const candidateUsage = foldUsage(candidateEvents)
       const candidatePermissionName = permissionFromEvents(candidateEvents, currentPermissionPreset(this.ctx.permissionPresets, agent.session))
       const candidateReasoningBlocks = this.extractReasoningBlocks(candidateEvents)
@@ -7277,6 +7306,7 @@ export class TuiApp {
 
   onMouseWheel(event) {
     if (!this.terminalOpen) return
+    if (this.scrollPlanReview?.(event.deltaY)) return
     if (this.questionPanel || this.commandPalette || this.modelPicker || this.variantPicker || this.providerPanel || this.presetPicker || this.settingsPicker || this.jobPanel || this.mcpPanel || this.skillsPanel || this.messageQueuePanel) {
       return
     }
@@ -7345,6 +7375,7 @@ export class TuiApp {
 
   onPageUp() {
     if (!this.terminalOpen) return
+    if (this.scrollPlanReview?.(-1, true)) return
     if (this.scrollJobOutput?.(-1)) return
     if (this.viewport.scrollTop <= this.viewport.viewportHeight) this.loadEarlierHistory()
     this.viewport.pageUp()
@@ -7353,6 +7384,7 @@ export class TuiApp {
 
   onPageDown() {
     if (!this.terminalOpen) return
+    if (this.scrollPlanReview?.(1, true)) return
     if (this.scrollJobOutput?.(1)) return
     this.viewport.pageDown()
     this.scheduleRender(true)
@@ -7549,8 +7581,8 @@ export class TuiApp {
           const events = sessionEvents(this.agent.session)
           this.permissionName = permissionFromEvents(
             events,
-            currentPermissionPreset(this.ctx.permissionPresets, this.agent.session) ?? this.permissionName
-          )
+            currentPermissionPreset(this.ctx.permissionPresets, this.agent.session)
+          ) ?? this.permissionName
           pending.settle('allowed-once')
           this.approvalChoice = 0
           this.log('ok', `permission mode · ${preset} (session wide)`, 'Shift+Tab')
@@ -8971,7 +9003,11 @@ export class TuiApp {
     if (inlineApproval.length > 0) return inlineApproval
     if (this.help) return renderHelpPanel(columns, ANSI)
     if (this.mcpPanel) return renderMcpPanel(this.mcpPanel, capacity, ANSI)
-    if (this.questionPanel) return renderQuestionPanel(this.questionPanel, this.currentQuestion(), columns, rows, ANSI)
+    if (this.questionPanel) {
+      const question = this.currentQuestion()
+      const budget = question?.intent?.kind === 'plan-review' ? approvalRows : rows
+      return renderQuestionPanel(this.questionPanel, question, columns, budget, ANSI)
+    }
     if (this.presetConfirm) return renderPresetConfirm(this.presetConfirm, ANSI)
     if (this.exitConfirm) return renderExitConfirm(this.exitConfirm, columns, ANSI)
     if (this.exportConfirm) return renderExportConfirm(this.exportConfirm, columns, ANSI)

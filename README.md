@@ -4,13 +4,13 @@
 
 [![GitHub](https://img.shields.io/badge/GitHub-ipromise2021%2Fdsh--omc--tui-181717?style=flat-square&logo=github)](https://github.com/ipromise2021/dsh-omc-tui)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-[![DeepSeek Harness](https://img.shields.io/badge/Harness-0.2.1--rc.5-00bcd4?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![DeepSeek Harness](https://img.shields.io/badge/Harness-0.3.0--rc.2-00bcd4?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node.js](https://img.shields.io/badge/Node.js-22.19%2B%20%7C%2024.2%2B-green?style=flat-square)](package.json)
 
 **DeepSeek Harness 的终端原生 TUI**
 
-> **当前源码推荐 DSH `v0.2.2-rc.5`（Node.js `24.9+`），并兼容 `v0.2.2-rc.3`、`v0.2.3-alpha.2`；尚未发布到 npm。alpha.2 需要 Node.js `^24.22.3 || >=26.13.1`。验证范围见[兼容性契约](HARNESS_COMPATIBILITY.md)。**
-> **npm 已发布的 TUI `v0.2.18` 适配 DSH `v0.2.1-rc.2`～`rc.5`，推荐 `rc.5`；新版适配请使用当前源码。**
+> **[GitHub v0.2.19](https://github.com/ipromise2021/dsh-omc-tui/releases/tag/v0.2.19) 适配 DSH `0.3.0-rc.2`，保留 `0.2.2-rc.5` 和 `0.2.3-alpha.2` 兼容性。详见[兼容性契约](HARNESS_COMPATIBILITY.md)。**
+> **npm 上的 TUI `v0.2.18` 适配 DSH `v0.2.1-rc.2`～`rc.5`，推荐 `rc.5`。使用新版 DSH 请下载 GitHub 发布包或[从源码安装](#本地开发安装)。**
 > **TUI `v0.2.17` 配套 DSH `v0.2.0-rc.2`，请按版本匹配安装。**
 
 独立视口差分渲染，提供图片输入、划选回看、任务与 Plan 面板、行内审批和 Danger Guard 看门狗。
@@ -51,7 +51,11 @@ npx --yes @deepseek-ai/dsh@0.2.1-rc.5 --profile tui
 
 插件通过 Harness API 创建和恢复 Agent、提交业务操作；会话与权限不在插件内另建真相源。`!` Shell 进程属于当前 TUI，若 Jobs 服务无法注册，后台任务会暂存在当前进程内，退出后不能从该本地列表恢复。`standard`、`ptc`、`minimal`、`cordis` 四种 Agent preset 由 DSH preset registry 组合；`/preset` 可查看和切换，已有对话时会先确认新建会话。
 
-## 当前适配：DSH `v0.2.1-rc.2`
+## 源码适配 DSH `0.3.0-rc.2`
+
+新版沿用官方 Agent 生命周期和会话存储，复用 Base 提供的预设注册表与 PTC 工具注册表。计划审批支持翻页、滚轮和 Markdown 原文。权限显示以 Harness 当前生效的策略为准。使用新版前请按[本地开发安装](#本地开发安装)加载源码。
+
+## 已发布版本适配 DSH `v0.2.1-rc.2`
 
 本次对照官方 `v0.2.0-rc.2` 与 `v0.2.1-rc.2` 发布源码，适配会话工作目录、托管子 Agent、Preset 与凭据服务变化。TUI 继续通过 `ctx.agents.create/resume`、`dispose()`、`snapshotEvents()` 与 `sessionQuery` 使用官方生命周期；限时提问当前未启用，仍使用默认的 legacy 模式。
 
@@ -98,7 +102,7 @@ DeepSeek-V41-Flash（模型 ID `deepseek-flash`）现为上游默认模型，支
 
 ### 4. 实时任务中心与 Plan 联动 (Tasks & Plan)
 
-- **Durable 实时状态感知**：全面接入 Harness 的 `todo/write` 持久化快照，任务创建、进行中与已完成状态实时流式驱动 `/tasks` 任务中心面板与底部状态栏。
+- **Durable 实时状态感知**：全面接入 Harness 的 `todo/write` 持久化快照，任务创建、进行中与已完成状态实时流式驱动 `/tasks` 任务中心面板与底部状态栏。清单保留到下一回合开始。
 - **会话恢复**：历史会话恢复（`-c` / `/resume`）时，任务项与完成进度从 Harness 持久化事件重新投影；先显示最近内容，向上滚动到顶部时再载入更早的历史。
 - **后台长任务 (Jobs)**：运行中的 `!` Shell 命令可用 `Ctrl+B` 放入后台，前台运行超过 60 秒也会自动转入后台继续执行；`/jobs` 可读取输出、刷新和取消任务。
 
@@ -118,8 +122,8 @@ DeepSeek-V41-Flash（模型 ID `deepseek-flash`）现为上游默认模型，支
 
 ## 环境要求
 
-- Node.js `22.19+`（22.x）或 `24.2+`；DSH `0.2.2` rc 要求 `24.9+`，`0.2.3-alpha.2` 要求 `^24.22.3 || >=26.13.1`
-- 已发布组合：DSH `0.2.1-rc.2`～`rc.5` + TUI `0.2.18`；当前源码另支持 DSH `0.2.2-rc.3` / `rc.5`、`0.2.3-alpha.2`（预发布版本，需显式指定）
+- Node.js `22.19+`（22.x）或 `24.2+`；DSH `0.2.2` rc 要求 `24.9+`，`0.2.3-alpha.2` 和 `0.3.0-rc.2` 要求 `^24.22.3 || >=26.13.1`
+- npm 组合为 DSH `0.2.1-rc.2`～`rc.5` + TUI `0.2.18`。GitHub 版 TUI `0.2.19` 另支持 DSH `0.2.2-rc.3` / `rc.5`、`0.2.3-alpha.2` 和 `0.3.0-rc.2`（预发布版本，需显式指定）
 - 支持 ANSI 256 色的终端
 - 图片显示建议使用 iTerm2 或支持 Kitty Graphics 的终端
 
@@ -134,7 +138,7 @@ npx --yes @deepseek-ai/dsh@0.2.1-rc.5 plugin --profile tui add dsh-omc-tui@0.2.1
 npx --yes @deepseek-ai/dsh@0.2.1-rc.5 --profile tui
 ```
 
-要从源码试用，请先检出本仓库，再按[本地开发安装](#本地开发安装)中的命令安装。
+使用 DSH `0.3.0-rc.2` 时，请检出本仓库的 `v0.2.19` 标签，或下载并解压 [GitHub 安装包](https://github.com/ipromise2021/dsh-omc-tui/releases/download/v0.2.19/dsh-omc-tui-0.2.19.tgz)。按[本地开发安装](#本地开发安装)中的命令安装，将路径替换为源码目录或解压后的 `package` 目录。
 
 如果已经全局安装 DSH，也可以直接运行：
 
@@ -162,12 +166,12 @@ omc
 
 ### 本地开发安装
 
-建议使用单独的 `DSH_HOME`，避免影响日常配置：
+本仓库的 `.nvmrc` 使用 Node.js `24.22.3`。建议用单独的 `DSH_HOME` 试运行，避免影响日常配置。
 
 ```sh
 export DSH_HOME=/private/tmp/dsh-tui-dev
-npx --yes @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile tui add /absolute/path/to/dsh-omc-tui
-npx --yes @deepseek-ai/dsh@0.2.2-rc.5 --profile tui
+npx --yes @deepseek-ai/dsh@0.3.0-rc.2 plugin --profile tui add /absolute/path/to/dsh-omc-tui
+npx --yes @deepseek-ai/dsh@0.3.0-rc.2 --profile tui
 ```
 
 ## 常用快捷键
@@ -182,6 +186,8 @@ npx --yes @deepseek-ai/dsh@0.2.2-rc.5 --profile tui
 | `Ctrl+R` / `Ctrl+F` | 搜索输入历史 |
 | `Ctrl+G` | 使用 `$EDITOR` 编辑 Prompt |
 | `Shift+Tab` | 切换权限预设 |
+| `PgUp` / `PgDn`、滚轮 | 计划审批时滚动正文，保留当前选项 |
+| `v` | 计划审批时切换 Markdown 预览与原文，编辑反馈时正常输入 |
 | `Ctrl+B` | 将正在执行的 Bash 放入后台 |
 | `Ctrl+V` | 粘贴文本或终端图片 |
 | `@` | 打开文件引用补全 |

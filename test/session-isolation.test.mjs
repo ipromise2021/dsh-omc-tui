@@ -15,16 +15,19 @@ let runtime
 if (process.env.DSH_RUNTIME_DIR) {
   const requireRuntime = createRequire(resolve(process.env.DSH_RUNTIME_DIR, 'package.json'))
   runtime = {
-    ...await import(requireRuntime.resolve('@deepseek-ai/dsh-session')),
+    ...await import('./fixtures/harness-session.mjs'),
     ...await import(requireRuntime.resolve('@deepseek-ai/dsh-agent'))
   }
+  const { Context } = await import(requireRuntime.resolve('@deepseek-ai/cordis'))
+  runtime.ctx = new Context()
+  await runtime.installSessions(runtime.ctx)
 }
 
 let agentId = 0
-function makeAgent(model, modern = true) {
+async function makeAgent(model, modern = true) {
   const selection = { provider: 'mock', model, reasoningEffort: 'low' }
   if (runtime && modern) {
-    const session = runtime.Session.create(`isolation-${++agentId}`)
+    const session = await runtime.createSession(runtime.ctx, `isolation-${++agentId}`)
     const definition = runtime.modelSelectionProjectionDefinition
     return {
       session,
@@ -44,9 +47,9 @@ function makeAgent(model, modern = true) {
   }
 }
 
-function modelApp(modern = true) {
+async function modelApp(modern = true) {
   const app = {
-    agent: makeAgent('origin', modern),
+    agent: await makeAgent('origin', modern),
     defaults: { provider: 'mock', model: 'origin', reasoningEffort: 'low' },
     saves: [], logs: [], reasoningEffort: 'low',
     reasoningMetadata: async () => ({ entries: [{ id: 'low' }, { id: 'high' }] }),
@@ -75,13 +78,13 @@ function choose(app, kind) {
 // append a model/selection to the replacement Agent or alter that Agent's UI.
 for (const modern of [true, false]) {
   for (const kind of ['effort', 'variant', 'model', 'text-model']) {
-    const app = modelApp(modern)
+    const app = await modelApp(modern)
     const original = app.agent
     const entered = deferred(), save = deferred()
     app.ctx.agentDefaultModel.saveSelection = async () => { entered.resolve(); await save.promise }
     const pending = choose(app, kind)
     await entered.promise
-    app.agent = makeAgent('restored', modern)
+    app.agent = await makeAgent('restored', modern)
     app.activeModel = { provider: 'mock', model: 'restored' }
     app.reasoningEffort = 'low'
     app.variantPicker = undefined
@@ -103,7 +106,7 @@ for (const modern of [true, false]) {
 // A delayed metadata result must not persist its old route after a newer
 // model choice has already succeeded in the very same Session.
 for (const kind of ['effort', 'model']) {
-  const app = modelApp()
+  const app = await modelApp()
   const metadata = deferred()
   app.reasoningMetadata = () => metadata.promise
   const older = choose(app, kind)
@@ -121,7 +124,7 @@ for (const kind of ['effort', 'model']) {
 // Rejecting an effort must leave an earlier model choice active, whether it
 // is waiting for metadata or its profile write has already started.
 for (const phase of ['metadata', 'save']) {
-  const app = modelApp()
+  const app = await modelApp()
   const entered = deferred(), release = deferred()
   const metadata = app.reasoningMetadata
   const saveSelection = app.ctx.agentDefaultModel.saveSelection
@@ -152,7 +155,7 @@ for (const phase of ['metadata', 'save']) {
 }
 
 {
-  const app = modelApp()
+  const app = await modelApp()
   const metadata = deferred()
   const immediate = app.reasoningMetadata
   app.reasoningMetadata = () => metadata.promise
@@ -168,7 +171,7 @@ for (const phase of ['metadata', 'save']) {
 // Harness serializes profile writes. While the newer write is still pending,
 // completion of the older write must not temporarily select its stale route.
 {
-  const app = modelApp()
+  const app = await modelApp()
   const entered = [deferred(), deferred()], saves = [deferred(), deferred()]
   let queue = Promise.resolve(), index = 0
   app.ctx.agentDefaultModel.saveSelection = value => {
@@ -197,7 +200,7 @@ for (const phase of ['metadata', 'save']) {
 }
 
 for (const fail of [false, true]) {
-  const app = modelApp()
+  const app = await modelApp()
   const entered = deferred(), save = deferred()
   const saveSelection = app.ctx.agentDefaultModel.saveSelection
   app.ctx.agentDefaultModel.saveSelection = async value => {
@@ -220,11 +223,11 @@ for (const fail of [false, true]) {
 // A late /effort menu can carry both the route and the options of the agent
 // that requested it. It must not open after that agent or route changes.
 for (const changed of ['session', 'model']) {
-  const app = modelApp()
+  const app = await modelApp()
   const metadata = deferred()
   app.reasoningMetadata = () => metadata.promise
   const picker = TuiApp.prototype.openEffortPicker.call(app)
-  if (changed === 'session') app.agent = makeAgent('restored')
+  if (changed === 'session') app.agent = await makeAgent('restored')
   else app.agent.model.select({ provider: 'mock', model: 'newest' })
   metadata.resolve({ entries: [{ id: 'high' }] })
   await picker
@@ -234,7 +237,7 @@ for (const changed of ['session', 'model']) {
 // If /effort opens while a text-only model is being saved, its visible
 // options belong to the old model and must disappear when the switch lands.
 {
-  const app = modelApp()
+  const app = await modelApp()
   const entered = deferred(), save = deferred()
   app.ctx.agentDefaultModel.saveSelection = async () => { entered.resolve(); await save.promise }
   const switching = choose(app, 'text-model')
@@ -250,12 +253,12 @@ for (const changed of ['session', 'model']) {
 // Failures from an obsolete save must not add errors or clear status in a
 // replacement Session. A current failure must still be visible and retryable.
 for (const stale of [false, true]) {
-  const app = modelApp()
+  const app = await modelApp()
   const entered = deferred(), save = deferred()
   app.ctx.agentDefaultModel.saveSelection = async () => { entered.resolve(); await save.promise }
   const pending = choose(app, 'effort')
   await entered.promise
-  if (stale) app.agent = makeAgent('restored')
+  if (stale) app.agent = await makeAgent('restored')
   app.message = 'current activity'
   save.reject(new Error('profile write failed'))
   await pending
@@ -266,8 +269,8 @@ for (const stale of [false, true]) {
   assert.equal(app.agent.model.current().reasoningEffort, 'high')
 }
 
-function switchApp() {
-  const app = modelApp()
+async function switchApp() {
+  const app = await modelApp()
   const entered = deferred(), release = deferred()
   const attempts = [], disposed = []
   app.handle = { agent: app.agent, dispose: () => disposed.push('origin') }
@@ -277,7 +280,7 @@ function switchApp() {
       entered.resolve()
       await release.promise
     }
-    return { agent: makeAgent(id), dispose: () => disposed.push(id) }
+    return { agent: await makeAgent(id), dispose: () => disposed.push(id) }
   }
   app.ctx.agents = {
     resume: ({ resumeSessionId }) => acquire(resumeSessionId),
@@ -301,8 +304,22 @@ function switchApp() {
   return { app, entered, release, attempts, disposed, resume, start }
 }
 
+for (const effective of ['read-only', 'custom']) {
+  const test = await switchApp()
+  test.app.permissionName = 'workspace-write'
+  const inherited = []
+  test.app.ctx.permissionPresets = {
+    current: () => effective,
+    set: (_session, preset) => inherited.push(preset)
+  }
+  test.release.resolve()
+  await test.start()
+  assert.deepEqual(inherited, effective === 'custom' ? [] : ['read-only'])
+  assert.equal(test.app.agent.model.current().model, 'new')
+}
+
 for (const [first, second] of [['/resume', '/resume'], ['/resume', '/clear'], ['/preset', '/resume']]) {
-  const test = switchApp()
+  const test = await switchApp()
   const pending = first === '/resume' ? test.resume('first') : test.start(first)
   await test.entered.promise
   await (second === '/resume' ? test.resume('second') : test.start(second))
@@ -317,7 +334,7 @@ for (const [first, second] of [['/resume', '/resume'], ['/resume', '/clear'], ['
 }
 
 {
-  const test = switchApp()
+  const test = await switchApp()
   const pending = test.resume('broken')
   await test.entered.promise
   test.release.reject(new Error('resume failed'))
@@ -331,7 +348,7 @@ for (const [first, second] of [['/resume', '/resume'], ['/resume', '/clear'], ['
 // Preset composition in a blank session shares the switch gate and writes to
 // the Agent whose composition was changed, including on older Harness.
 for (const official of [true, false]) {
-  const test = switchApp()
+  const test = await switchApp()
   const { app } = test
   const original = app.agent
   app.sessionHasProduced = TuiApp.prototype.sessionHasProduced
@@ -356,7 +373,7 @@ for (const official of [true, false]) {
   }
   app.ctx.agents.create = async () => {
     test.attempts.push('new')
-    return { agent: makeAgent('new'), dispose() {} }
+    return { agent: await makeAgent('new'), dispose() {} }
   }
   const choosing = TuiApp.prototype.choosePreset.call(app, 'minimal')
   await enterPreset.promise
@@ -372,7 +389,7 @@ for (const official of [true, false]) {
 }
 
 for (const initialModel of ['vision', 'text']) {
-  const app = modelApp()
+  const app = await modelApp()
   const nextModel = initialModel === 'vision' ? 'text' : 'vision'
   const { agent } = app
   const entered = deferred(), release = deferred()
@@ -410,11 +427,11 @@ for (const initialModel of ['vision', 'text']) {
   }
 }
 
-function btwApp() {
+async function btwApp() {
   const events = new EventEmitter()
   const requests = []
   const app = {
-    agent: makeAgent('origin'), localLog: [], localEventCounter: 0,
+    agent: await makeAgent('origin'), localLog: [], localEventCounter: 0,
     scheduleRender() {}, commitToScrollback() {},
     appendLocalLogEntry: TuiApp.prototype.appendLocalLogEntry,
     appendLocalOutput: TuiApp.prototype.appendLocalOutput,
@@ -452,11 +469,11 @@ function btwApp() {
 
 for (const text of ['answer from origin', '']) {
   for (const switchSession of [false, true]) {
-    const test = btwApp()
+    const test = await btwApp()
     test.creation.resolve()
     const pending = handleBtw(test.app, '/btw original question')
     await test.started.promise
-    if (switchSession) test.app.agent = makeAgent('restored')
+    if (switchSession) test.app.agent = await makeAgent('restored')
     test.app.message = switchSession ? 'restored activity' : test.app.message
     test.fail(new Error('unrelated request failed'), test.app.agent)
     test.finish(text)
@@ -470,11 +487,11 @@ for (const text of ['answer from origin', '']) {
 }
 
 for (const switchSession of [false, true]) {
-  const test = btwApp()
+  const test = await btwApp()
   test.creation.resolve()
   const pending = handleBtw(test.app, '/btw original question')
   await test.started.promise
-  if (switchSession) test.app.agent = makeAgent('restored')
+  if (switchSession) test.app.agent = await makeAgent('restored')
   test.fail(new Error('provider rejected the request'))
   test.finish()
   await pending
@@ -485,9 +502,9 @@ for (const switchSession of [false, true]) {
 }
 
 for (const switchSession of [false, true]) {
-  const test = btwApp()
+  const test = await btwApp()
   const pending = handleBtw(test.app, '/btw original question')
-  if (switchSession) test.app.agent = makeAgent('restored')
+  if (switchSession) test.app.agent = await makeAgent('restored')
   test.app.message = 'current activity'
   test.creation.reject(new Error('side Agent creation failed'))
   await pending
@@ -497,7 +514,7 @@ for (const switchSession of [false, true]) {
 }
 
 {
-  const test = btwApp()
+  const test = await btwApp()
   test.creation.resolve()
   const pending = handleBtw(test.app, '/btw original question')
   await test.started.promise
@@ -511,7 +528,7 @@ for (const switchSession of [false, true]) {
 // Either answer can finish first. The waiting message belongs to the
 // whole group of pending side queries in the current Agent.
 for (const firstToFinish of [0, 1]) {
-  const test = btwApp()
+  const test = await btwApp()
   const checks = [test, test.request()]
   const pending = checks.map(({ creation }, index) => {
     creation.resolve()
@@ -532,11 +549,11 @@ for (const firstToFinish of [0, 1]) {
 }
 
 {
-  const older = btwApp()
+  const older = await btwApp()
   older.creation.resolve()
   const oldQuery = handleBtw(older.app, '/btw origin question')
   await older.started.promise
-  older.app.agent = makeAgent('restored')
+  older.app.agent = await makeAgent('restored')
   const newer = older.request()
   newer.creation.resolve()
   const newQuery = handleBtw(older.app, '/btw restored question')
@@ -553,9 +570,9 @@ for (const firstToFinish of [0, 1]) {
 // A Session can change even before creation returns. Release the handle
 // without starting the obsolete side query or touching the new status.
 {
-  const test = btwApp()
+  const test = await btwApp()
   const pending = handleBtw(test.app, '/btw original question')
-  test.app.agent = makeAgent('restored')
+  test.app.agent = await makeAgent('restored')
   test.app.message = 'restored activity'
   test.creation.resolve()
   // Completing a request, if incorrectly started, also keeps this test bounded.
@@ -568,3 +585,5 @@ for (const firstToFinish of [0, 1]) {
 }
 
 console.log(`✓ session isolation: async model choices and side query ownership${runtime ? ' (real Harness Session/AgentModel)' : ''}`)
+
+await runtime?.ctx.fiber.dispose()

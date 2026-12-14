@@ -1,20 +1,20 @@
+import { installSessions, createSession, canonicalHeader } from './fixtures/harness-session.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
-import { currentModelSelection } from '../src/core/session-events.js'
+import { currentModelSelection, readSessionEvents } from '../src/core/session-events.js'
 import { TuiApp } from '../src/index.js'
 import { handleLocalCommand } from '../src/commands/registry.js'
 
 const runtimeRequire = createRequire(resolve(process.env.DSH_RUNTIME_DIR ?? '.', 'package.json'))
 const { Context } = await import(runtimeRequire.resolve('@deepseek-ai/cordis'))
 const { default: SystemPrompt, renderPrompt } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-system-prompt'))
-const { default: SessionProjections } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-session-projection'))
 const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
 const personaPrefix = patch.match(/personaPrefix: >-\n\s+([^\n]+)/)[1]
 const ctx = new Context()
 try {
-  await ctx.plugin(SessionProjections)
+  await installSessions(ctx)
   await ctx.plugin(SystemPrompt, { personaPrefix })
   // Sidecars do not mount a preset persona; these are the variables registered
   // by the current agent-loop. Current directory comes from working-directory.
@@ -27,21 +27,19 @@ try {
 console.log('✓ Harness runtime sidecar prompt passed')
 
 // Exercise the published Session fold, including its adapter-default marker.
-const { Session, SessionStore, canonicalHeader } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-session'))
-const session = Session.create('tui-model-compatibility')
-const explicitSelection = { provider: 'mock', model: 'resumed-model', reasoningEffort: 'high' }
-session.append('request/header', { header: canonicalHeader({ config: explicitSelection }), reason: 'initial' })
-assert.deepEqual(currentModelSelection({ session }), explicitSelection)
-session.append('request/header', {
-  header: canonicalHeader({ config: explicitSelection, adapterDefaults: { reasoningEffort: true } }),
-  reason: 'config-change'
-})
-assert.deepEqual(currentModelSelection({ session }), { provider: 'mock', model: 'resumed-model' })
-console.log('✓ Harness Session request-header route and provider-default effort passed')
-
 const modelCtx = new Context()
 try {
-  await modelCtx.plugin(SessionProjections)
+  await installSessions(modelCtx)
+  const session = await createSession(modelCtx, 'tui-model-compatibility')
+  const explicitSelection = { provider: 'mock', model: 'resumed-model', reasoningEffort: 'high' }
+  session.append('request/header', { header: canonicalHeader({ config: explicitSelection }), reason: 'initial' })
+  assert.deepEqual(currentModelSelection({ session }), explicitSelection)
+  session.append('request/header', {
+    header: canonicalHeader({ config: explicitSelection, adapterDefaults: { reasoningEffort: true } }),
+    reason: 'config-change'
+  })
+  assert.deepEqual(currentModelSelection({ session }), { provider: 'mock', model: 'resumed-model' })
+  console.log('✓ Harness Session request-header route and provider-default effort passed')
   await modelCtx.plugin(SystemPrompt, { personaPrefix })
   modelCtx.systemPrompt.variable('provider', () => 'initial-provider')
   modelCtx.systemPrompt.variable('model', () => 'initial-model')
@@ -62,11 +60,10 @@ const { default: AgentRegistry, AgentModel, modelSelectionProjectionDefinition }
 const { default: SessionTitle, foldSessionTitle } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-session-title'))
 const titleCtx = new Context()
 try {
-  await titleCtx.plugin(SessionStore)
-  await titleCtx.plugin(SessionProjections)
+  await installSessions(titleCtx)
   await titleCtx.plugin(AgentRegistry)
   await titleCtx.plugin(SessionTitle, { fallbackMaxWords: 12, fallbackMaxBytes: 128, maxTitleBytes: 256 })
-  const live = titleCtx.sessions.create('tui-rename-compatibility')
+  const live = await createSession(titleCtx, 'tui-rename-compatibility')
   const renameLogs = []
   handleLocalCommand({
     ctx: titleCtx,
@@ -75,8 +72,8 @@ try {
     scheduleRender() {}
   }, 'rename', '/rename  pinned   smoke title ')
   assert.equal(renameLogs.at(-1).level, 'ok')
-  const replay = Session.create('tui-rename-replay', JSON.parse(JSON.stringify(live.snapshotEvents())))
-  const title = foldSessionTitle(replay.snapshotEvents())
+  const replay = await createSession(titleCtx, 'tui-rename-replay', JSON.parse(JSON.stringify(await readSessionEvents(live))))
+  const title = foldSessionTitle(await readSessionEvents(replay))
   assert.equal(title.title, 'pinned smoke title')
   assert.deepEqual(title.messageSeqs, [])
   assert.deepEqual(title.source, { kind: 'user' })
@@ -85,7 +82,7 @@ try {
     // Exercise the TUI against the published selection projection, including
     // an unrequested pending choice that must survive a session replay.
     const projection = await titleCtx.sessionProjections.register(modelSelectionProjectionDefinition)
-    const selectedSession = titleCtx.sessions.create('tui-official-model-selection')
+    const selectedSession = await createSession(titleCtx, 'tui-official-model-selection')
     const model = new AgentModel(() => projection.stateOf(selectedSession), selectedSession,
       { provider: 'mock', model: 'mock-v1', reasoningEffort: 'high' })
     const app = {
@@ -101,7 +98,7 @@ try {
     app.reasoningMetadata = async () => ({ entries: [] })
     await TuiApp.prototype.chooseModel.call(app)
     assert.deepEqual(model.current(), { provider: 'mock', model: 'mock-text' })
-    const replay = Session.create('tui-official-model-replay', JSON.parse(JSON.stringify(selectedSession.snapshotEvents())))
+    const replay = await createSession(titleCtx, 'tui-official-model-replay', JSON.parse(JSON.stringify(await readSessionEvents(selectedSession))))
     const restored = new AgentModel(() => projection.stateOf(replay), replay,
       { provider: 'mock', model: 'wrong-default', reasoningEffort: 'high' })
     assert.deepEqual(currentModelSelection({ model: restored, session: replay }), { provider: 'mock', model: 'mock-text' })

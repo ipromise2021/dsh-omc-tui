@@ -79,6 +79,23 @@ class MockAdapter {
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
     }
+    if (queuePrompt === 'smoke-plan') {
+      const result = messages.findLast(message => message.role === 'tool' && message.source?.callId === 'plan-review-1')
+      if (result) {
+        const text = JSON.stringify(result.content).includes('approved') && !result.isError ? 'PLAN_ACCEPTED' : 'PLAN_FAILED'
+        yield { type: 'text-delta', index: 0, text }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      } else {
+        const plan = ['# Review start', ...Array.from({ length: 42 }, (_, i) => `- Step ${i + 1}`), '**Review end**'].join('\n')
+        const args = JSON.stringify({ plan })
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id: 'plan-review-1', name: 'exit_plan_mode', argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'plan-review-1', name: 'exit_plan_mode', arguments: args } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      }
+      return
+    }
     if (queuePrompt === 'smoke-ptc') {
       if (!this.awaitingToolResult) {
         const args = JSON.stringify({ code: 'console.log("PTC_RUNTIME_OK_482")', description: 'Verify PTC runtime execution' })

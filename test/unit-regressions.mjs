@@ -136,7 +136,8 @@ browserLogExporter.export({ type: 'warn', args: ['mcp-client(chrome_devtools): c
 assert.equal(browserDiagnostics.length, 3, 'recovery permits one notice for a subsequent outage')
 
 const cordisPatch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
-assert.equal(JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).dependencies['chrome-devtools-mcp'], '1.7.0')
+const packageMetadata = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+assert.equal(packageMetadata.dependencies['chrome-devtools-mcp'], '1.7.0')
 assert.ok(cordisPatch.includes("resolve('chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js')"))
 assert.match(cordisPatch, /const STARTUP_TIMEOUT_MS = 10_000/)
 assert.match(cordisPatch, /stdio: \['pipe', 'pipe', 'ignore'\]/)
@@ -1317,7 +1318,7 @@ const cyclePresetApp = {
   ctx: {
     permissionPresets: {
       names: cyclePresetNames,
-      current: () => 'workspace-write',
+      current: (events) => events.at(-1)?.data.preset ?? 'workspace-write',
       set: (session, name) => session.events.push({ type: 'permission/preset', data: { preset: name } })
     }
   },
@@ -1341,7 +1342,7 @@ const customCyclePresetApp = {
   ctx: {
     permissionPresets: {
       names: cyclePresetNames,
-      current: () => 'custom',
+      current: (events) => events.at(-1)?.data.preset ?? 'custom',
       set: (session, name) => session.events.push({ type: 'permission/preset', data: { preset: name } })
     }
   },
@@ -5352,7 +5353,7 @@ inertDispose()
   assert.match(statusLogOutput, /Runtime\nTUI\|/)
   assert.match(statusLogOutput, /Session\nDirectory\|/)
   assert.match(statusLogOutput, /Usage\nContext\|/)
-  assert.match(statusLogOutput, /TUI\|dsh-omc-tui v0\.2\.18/)
+  assert.ok(statusLogOutput.split('\n').includes(`TUI|dsh-omc-tui v${packageMetadata.version}`))
   assert.ok(statusLogOutput.includes('0 / 100.0k tokens · 0%') || statusLogOutput.includes('0 / 100k tokens · 0%') || statusLogOutput.includes('0 tokens · 0%'), 'Status outputs 0% when recentInput is 0 rather than falling back to 80k')
 
   const structuredStatusRows = TuiApp.prototype.formatLogEntry.call({}, {

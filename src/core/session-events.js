@@ -11,9 +11,15 @@ export function sessionEvents(session) {
   return Array.isArray(session.events) ? session.events : []
 }
 
+// DSH 0.3 provides async reads at creation and replay boundaries. Rendering
+// and synchronous event handlers still need the stable snapshot above.
+export async function readSessionEvents(session) {
+  return typeof session?.readEvents === 'function' ? session.readEvents() : sessionEvents(session)
+}
+
 /** Project the latest durable preset selection over the creation-time header. */
-export function currentAgentPreset(session, fallback) {
-  const selected = sessionEvents(session).findLast((event) => event.type === 'agent-preset/selected')
+export function currentAgentPreset(session, fallback, events = sessionEvents(session)) {
+  const selected = events.findLast((event) => event.type === 'agent-preset/selected')
   return selected?.data?.agentPreset ?? session?.header?.agentPreset ?? fallback
 }
 
@@ -77,7 +83,7 @@ export function toolResultError(data) {
  */
 export function currentPermissionPreset(service, session) {
   if (!service || typeof service.current !== 'function' || !session) return undefined
-  return typeof session.snapshotEvents === 'function'
+  return typeof session.snapshotEvents === 'function' || typeof session.readEvents === 'function'
     ? service.current(session)
     : service.current(sessionEvents(session))
 }

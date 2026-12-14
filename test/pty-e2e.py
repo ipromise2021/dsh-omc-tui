@@ -92,6 +92,8 @@ def cleanup(exit_code):
 try:
     boot = wait_for("type a message", 40)
     assert wait_for("dsh-tui-mock-ready", 20), "mock fixture did not finish registering"
+    assert boot, "TUI did not reach the composer"
+    assert b"ERR_PACKAGE_PATH_NOT_EXPORTED" not in buf and b"did not activate" not in buf, "Harness plugin failed to activate"
     log.append(f"\n===== BOOT (ready={boot}) =====\n{buf.decode('utf-8', 'replace')}")
 
     send("hello mock\r")

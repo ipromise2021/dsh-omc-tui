@@ -142,6 +142,18 @@ try:
     send("\x15")
     drain(0.3)
 
+    # Official plan review must show the entire plan before the user decides.
+    send("/plan smoke-plan\r")
+    assert wait_for("PgUp/PgDn", 20), "plan review did not open"
+    assert wait_for("Review start"), "plan heading missing"
+    snapshot("plan-first-page")
+    send("\x1b[6~")
+    assert wait_for("Review end"), "last plan page inaccessible"
+    snapshot("plan-last-page")
+    send("\r")
+    assert wait_for("PLAN_ACCEPTED", 20), "official plan review did not accept the decision"
+    drain(0.5)
+
     # 9. ask_user_question must reach the panel after replacing the startup Agent.
     send("/clear\r")
     assert wait_for("Session cleared. New session started.", 15), "new session did not start"

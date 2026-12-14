@@ -28,11 +28,9 @@ export function foldUsage(events) {
   return { input, output, cacheRead, cacheWrite, contextWindow, recentInput }
 }
 
-export function permissionFromEvents(events, fallback) {
-  for (const event of events) {
-    if (event.type === 'permission/preset') fallback = event.data.preset
-  }
-  return fallback
+// A subsequent sandbox or approval change can supersede the last named preset.
+export function permissionFromEvents(events, effective) {
+  return effective ?? events.findLast((event) => event.type === 'permission/preset')?.data.preset
 }
 
 export function compactExpandedFileReferences(text) {

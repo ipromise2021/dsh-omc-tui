@@ -8,7 +8,7 @@
 2. 业务写入走官方 API：不要由 TUI 直接篡改 session log、权限状态、模型状态或 Harness 配置文件。
 3. durable event 是可重放状态的依据：恢复会话时，应由事件重建 UI，而不是使用未持久化的内存缓存猜测状态。
 4. 可选服务须 capability-detect：服务未挂载时显示明确提示或关闭该入口，不能静默伪造结果。
-5. Harness 仍为 developer preview：peer 依赖支持 `^0.2.1-rc.2 || ^0.2.2-rc.3 || ^0.2.3-alpha.2`，Cordis 范围另包含 `^4.2.0-alpha.1`。实际运行时验证范围见下文。Session V4 的迁移由 Harness 负责，TUI 只经 `snapshotEvents()` 和 `sessionQuery` 投影；工具失败兼容读取 `message.isError`、`error.info` 与旧版 `error.reason`，持久化生命周期由 `ctx.agents.create/resume()` 返回的 handle 管理。每次升级后，仍须复核 patch、注入服务、命令签名、事件 payload，并运行真实 Profile 的图片与 PTY 回归。
+5. Harness 仍为 developer preview：peer 依赖支持 `^0.2.1-rc.2 || ^0.2.2-rc.3 || ^0.2.3-alpha.2 || 0.3.0-rc.2`，Cordis 范围另包含 `^4.2.0-alpha.1`。实际运行时验证范围见下文。Session V4 的迁移由 Harness 负责，TUI 经 `readEvents()`、`snapshotEvents()` 和 `sessionQuery` 投影；工具失败兼容读取 `message.isError`、`error.info` 与旧版 `error.reason`，持久化生命周期由 `ctx.agents.create/resume()` 返回的 handle 管理。每次升级后，仍须复核 patch、注入服务、命令签名、事件 payload，并运行真实 Profile 的图片与 PTY 回归。
 
 ## 已适配的 Harness 能力
 
@@ -39,7 +39,29 @@ Reasoning effort 必须来自具体模型的 `reasoning.efforts` 元数据。官
 
 用户确认 effort 后，TUI 将当前 provider、model 与规范化 effort ID 作为一份完整选择交给 `agentDefaultModel.saveSelection()`。内存状态只在 Harness 设置写入成功后更新，因此新会话可通过 `currentSelection()` 恢复相同档位，写入失败也不会造成界面状态与持久化配置分叉。直接命令输入必须先匹配当前模型声明的 effort；无效值不会持久化。选择不支持 reasoning effort 的模型时，通过省略 `reasoningEffort` 的完整保存清除旧覆盖值。
 
-## 2026-11-28 · DSH 0.2.3-alpha.2 源码适配（未发布）
+## 2026-12-15 · DSH 0.3.0-rc.2 适配（GitHub v0.2.19）
+
+[0.3.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1) 拆分了 Session 服务。[0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) 的 Node.js 范围为 `^24.22.3 || >=26.13.1`。本轮仅为该 RC 增加精确 peer 范围，保留旧版声明。
+
+- **Profile**　启用 Base 预设注册表，旧版按 Base 依赖声明补挂。仅在旧版导出存在时加载 `dsh-tool-cordis/host`。PTC 使用新版 `dsh-tool-registry-ptc`，旧版使用 `dsh-agent-tool-presentation`。
+- **会话**　生产环境通过 `ctx.agents.create/resume` 获取 Agent。异步初始化和恢复优先使用 `readEvents()`，旧版与同步渲染仍读取 `snapshotEvents()`。测试夹具在新版挂载 Session Store、Session Data 和 Session Projections。
+- **权限**　预设、沙箱和审批策略变化时重读官方有效权限。`/new` 和 `/clear` 仅继承可写的预设名。对 `custom` 保留新会话的 Harness 默认策略。
+- **计划与清单**　`plan-review` 支持 Markdown 分页、原文和自定义反馈，答案沿用原始选项标签。`/tasks` 与状态栏在 `turn/start` 清空上一回合的清单。
+- **长会话**　按不可变事件复用工具摘要与展开布局。合并流式输出时只调整追加区块的位置。可运行 `npm run benchmark:transcript -- --warm --turns=400 --iterations=5` 对比同一组历史事件的重复投影。
+
+在 macOS 和 Node.js `24.22.3` 上，`npm run verify`、`npm test`、`git diff --check` 与打包预检均通过。以下测试在隔离的 `DSH_HOME` 中加载本地源码。
+
+| Harness | 默认模型配置启动及退出 | `test:harness` | PTY 八组 | 用 rc.2 续接旧会话 |
+| --- | --- | --- | --- | --- |
+| `0.2.2-rc.5` | 通过 | 通过 | 8/8 | 通过 |
+| `0.2.3-alpha.2` | 通过 | 通过 | 8/8 | 通过 |
+| `0.3.0-rc.2` | 通过 | 通过 | 8/8 | 同版本恢复通过 |
+
+默认配置仅验证启动和退出。PTY 使用真实 CLI、Agent Loop、审批、工具和持久化，本地 mock 提供模型响应。覆盖计划末页与审批结果、四个 preset、实际 PTC 执行、队列、图片和模型选择。跨版本验证使用旧版新建的测试会话，核对历史、模型、effort 和图片路由。未发起云模型请求，未测试真实浏览器操作、Windows 或 Linux。
+
+长会话基准使用 120 列、400 回合、12,400 个合成事件。相对 `5406823`，缓存预热后 5 次重复投影的中位耗时，折叠视图由 258.84 ms 降至 49.89 ms，全展开由 916.91 ms 降至 64.70 ms。两次输出分别保持 9,999 和 28,799 行。该基准只测重复投影，不代表首次打开会话的延迟。
+
+## 2026-11-28 · DSH 0.2.3-alpha.2 源码适配（收录于 GitHub v0.2.19）
 
 本轮按 [alpha.2 Release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.3-alpha.2) 与发布包核对，以 npm `latest` 的 `0.2.2-rc.5` 做回归。`alpha.2` 的 Node 范围为 `^24.22.3 || >=26.13.1`；本轮使用 macOS / Node.js `24.22.3`。
 
@@ -62,12 +84,12 @@ Reasoning effort 必须来自具体模型的 `reasoning.efforts` 元数据。官
 
 测试均使用无凭据 mock Profile；仅模型响应为本地夹具，CLI、Agent Loop、持久化、审批、图片处理与工具执行使用真实 Harness。未覆盖真实云模型、实际浏览器操作、真实工作树创建或 Windows/Linux；不将预发布范围声明视为对未来版本的验证。
 
-## 2026-11-14 · DSH 0.2.2-rc.3 源码适配（历史记录，未发布）
+## 2026-11-14 · DSH 0.2.2-rc.3 源码适配（收录于 GitHub v0.2.19）
 
 - **模型选择**：新版优先读取 `agent.model.current()`，`/model`、变体与 `/effort` 调用官方 `agent.model.select()` 记录 durable `model/selection`。不再注册修改 `agent/request` 路由的旧监听器；步骤路由与提示词的绑定交由 Harness。旧版继续沿用原有请求头/终端选择兼容路径。
 - **effort 真相源**：状态栏、effort 选择器、切换模型、`/btw` 和提示建议优先读取官方 pending selection；清除 effort 后使用 Provider 默认值，旧的本地缓存不覆盖官方选择。
 - **工具与 preset**：移除已废弃的根 `tools.mode` / `DSH_TOOLS_MODE` 配置，避免继承旧环境变量导致新版启动失败。PTC preset 保留官方仍支持的 `agent-tool-presentation` 兼容包装，由其选择作用域内的 PTC executor；其他 preset 使用原生执行器。Standard/PTC/Cordis 仅在旧导出可解析时挂载 `tool-subagent-control/list-agents`，新版开启 `modelSelection` / `modelDiscovery`，旧版保留 `modelSelectionSettings`。
-- **运行环境**：DSH `0.2.2-rc.3` 要求 Node.js `>=24.9.0`；TUI 继续保留旧版 Harness 所需的 Node 范围。当前仓库版本仍为 `0.2.18`，npm 上同版本发布包尚不包含本次改动。
+- **运行环境**：DSH `0.2.2-rc.3` 要求 Node.js `>=24.9.0`；TUI 继续保留旧版 Harness 所需的 Node 范围。npm 上的 `0.2.18` 不包含本次改动。
 
 真实运行测试覆盖 rc.3/rc.5 的提示词组装、请求头读取、手动标题持久化重放和 Chrome MCP 握手；rc.3 额外使用发布包的 `AgentModel` 与真实 Session projection 验证 pending effort、切换文本模型时清除 effort，以及未发起下一请求前的选择重放。
 

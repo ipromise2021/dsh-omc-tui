@@ -220,15 +220,23 @@ export function summarizeToolCall(call, maxWidth = 60) {
   return { name, target: String(target), text: `${name}(${shorten(String(target), maxWidth)})` }
 }
 
-export function computeActivitySummary(span) {
+export function computeActivitySummary(span, callCache) {
   const calls = span.calls || []
   const results = span.results || []
   const totalCalls = calls.length
   const totalNodes = (span.events || []).length
 
   const byName = {}
+  let firstSummary
   for (const call of calls) {
-    const name = summarizeToolCall(call).name
+    let summary = callCache?.get(call)
+    if (!summary) {
+      const { name, text } = summarizeToolCall(call, 50)
+      summary = { name, text }
+      callCache?.set(call, summary)
+    }
+    firstSummary ??= summary
+    const name = summary.name
     byName[name] = (byName[name] || 0) + 1
   }
 
@@ -249,7 +257,6 @@ export function computeActivitySummary(span) {
 
   let text = ''
   if (totalCalls === 1) {
-    const firstSummary = summarizeToolCall(calls[0], 50)
     text = `${firstSummary.text}${durationText ? ` · ${durationText}` : ''}`
     if (errorCount > 0) text += ` · ✗ ${errorCount} error${errorCount > 1 ? 's' : ''}`
   } else if (totalCalls > 1) {
@@ -280,7 +287,7 @@ export function computeActivitySummary(span) {
 /**
  * Group raw durable events into high-level semantic item list (activity spans, user messages, assistant messages, etc.)
  */
-export function groupActivitySpans(events) {
+export function groupActivitySpans(events, callCache) {
   const items = []
   let currentSpan = null
   const completedCalls = new Map()
@@ -290,7 +297,7 @@ export function groupActivitySpans(events) {
     if (!currentSpan) return
     currentSpan.state = state
     if (endTime) currentSpan.endTime = endTime
-    currentSpan.summary = computeActivitySummary(currentSpan)
+    currentSpan.summary = computeActivitySummary(currentSpan, callCache)
     const completedResultIds = new Set(currentSpan.results.map((result) => toolCallId(result.data)))
     for (const call of currentSpan.calls) {
       const callId = toolCallId(call.data)
@@ -319,7 +326,7 @@ export function groupActivitySpans(events) {
         completedSpan.results.push(event)
         completedSpan.endSeq = event.seq
         completedSpan.endTime = Number(event.time) || completedSpan.endTime
-        completedSpan.summary = computeActivitySummary(completedSpan)
+        completedSpan.summary = computeActivitySummary(completedSpan, callCache)
         const completedCallId = toolCallId(completedSpan.calls[0]?.data)
         if (callId !== undefined) completedCalls.delete(callId)
         if (completedCallId !== undefined) completedCalls.delete(completedCallId)
