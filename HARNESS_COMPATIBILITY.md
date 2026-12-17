@@ -39,7 +39,7 @@ Reasoning effort 必须来自具体模型的 `reasoning.efforts` 元数据。官
 
 用户确认 effort 后，TUI 将当前 provider、model 与规范化 effort ID 作为一份完整选择交给 `agentDefaultModel.saveSelection()`。内存状态只在 Harness 设置写入成功后更新，因此新会话可通过 `currentSelection()` 恢复相同档位，写入失败也不会造成界面状态与持久化配置分叉。直接命令输入必须先匹配当前模型声明的 effort；无效值不会持久化。选择不支持 reasoning effort 的模型时，通过省略 `reasoningEffort` 的完整保存清除旧覆盖值。
 
-## DSH 0.3.0-rc.3 源码适配
+## DSH 0.3.0-rc.3 适配（TUI v0.2.20-rc.1）
 
 - [DSH 0.3.0-rc.3](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3) 通过 `request.timeout.id` 提供阻塞提问的截止时间。TUI 用 `userQuestions.watchTimeout()` 观察倒计时，Host 通过 `AbortSignal` 和 `ASK_TIMED_OUT` 决定超时结果。提交、取消或切换会话都会释放该面板的观察者。
 - `0.3.0-rc.3` 的真实启动使用默认 Provider 配置，验证进入终端并正常退出。Harness 和 PTY 测试使用本地 mock 提供模型响应，覆盖截止瞬间作答、超时、外部取消和切换会话后的迟到回调。缓冲的 `Esc` 和未收齐的粘贴只会交给原来的会话与提问面板，后续独立按键仍可编辑草稿。
