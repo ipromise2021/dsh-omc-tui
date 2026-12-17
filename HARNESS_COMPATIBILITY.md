@@ -8,7 +8,7 @@
 2. 业务写入走官方 API：不要由 TUI 直接篡改 session log、权限状态、模型状态或 Harness 配置文件。
 3. durable event 是可重放状态的依据：恢复会话时，应由事件重建 UI，而不是使用未持久化的内存缓存猜测状态。
 4. 可选服务须 capability-detect：服务未挂载时显示明确提示或关闭该入口，不能静默伪造结果。
-5. Harness 仍为 developer preview：peer 依赖支持 `^0.2.1-rc.2 || ^0.2.2-rc.3 || ^0.2.3-alpha.2 || 0.3.0-rc.2`，Cordis 范围另包含 `^4.2.0-alpha.1`。实际运行时验证范围见下文。Session V4 的迁移由 Harness 负责，TUI 经 `readEvents()`、`snapshotEvents()` 和 `sessionQuery` 投影；工具失败兼容读取 `message.isError`、`error.info` 与旧版 `error.reason`，持久化生命周期由 `ctx.agents.create/resume()` 返回的 handle 管理。每次升级后，仍须复核 patch、注入服务、命令签名、事件 payload，并运行真实 Profile 的图片与 PTY 回归。
+5. Harness 仍为 developer preview。源码的 peer 依赖支持 `^0.2.1-rc.2 || ^0.2.2-rc.3 || ^0.2.3-alpha.2 || 0.3.0-rc.2 || 0.3.0-rc.3`，Cordis 范围另包含 `^4.2.0-alpha.1`。实际运行时验证范围见下文。Session V4 的迁移由 Harness 负责，TUI 经 `readEvents()`、`snapshotEvents()` 和 `sessionQuery` 投影。工具失败兼容读取 `message.isError`、`error.info` 与旧版 `error.reason`，持久化生命周期由 `ctx.agents.create/resume()` 返回的 handle 管理。每次升级后，仍须复核 patch、注入服务、命令签名、事件 payload，并运行真实 Profile 的图片与 PTY 回归。
 
 ## 已适配的 Harness 能力
 
@@ -38,6 +38,19 @@
 Reasoning effort 必须来自具体模型的 `reasoning.efforts` 元数据。官方适配器可直接提供能力；第三方中转或本地反向代理无法暴露该元数据时，由用户在 `models[].reasoningEfforts` 中声明选择 ID 到网关值的映射。元数据缺失时使用 Provider 默认行为，TUI 显示 `PROVIDER`，不生成或发送猜测档位；能力查询本身失败时则显示真实诊断。
 
 用户确认 effort 后，TUI 将当前 provider、model 与规范化 effort ID 作为一份完整选择交给 `agentDefaultModel.saveSelection()`。内存状态只在 Harness 设置写入成功后更新，因此新会话可通过 `currentSelection()` 恢复相同档位，写入失败也不会造成界面状态与持久化配置分叉。直接命令输入必须先匹配当前模型声明的 effort；无效值不会持久化。选择不支持 reasoning effort 的模型时，通过省略 `reasoningEffort` 的完整保存清除旧覆盖值。
+
+## DSH 0.3.0-rc.3 源码适配
+
+- [DSH 0.3.0-rc.3](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3) 通过 `request.timeout.id` 提供阻塞提问的截止时间。TUI 用 `userQuestions.watchTimeout()` 观察倒计时，Host 通过 `AbortSignal` 和 `ASK_TIMED_OUT` 决定超时结果。提交、取消或切换会话都会释放该面板的观察者。
+- `0.3.0-rc.3` 的真实启动使用默认 Provider 配置，验证进入终端并正常退出。Harness 和 PTY 测试使用本地 mock 提供模型响应，覆盖截止瞬间作答、超时、外部取消和切换会话后的迟到回调。缓冲的 `Esc` 和未收齐的粘贴只会交给原来的会话与提问面板，后续独立按键仍可编辑草稿。
+- 跨版本恢复使用 `0.3.0-rc.2` 生成的测试会话，复制到独立的 `0.3.0-rc.3` 测试 Home 后验证 `/resume`、`-c`、模型、effort 和图片路由。
+
+在 macOS、Node.js `24.22.3` 上验证：
+
+| Harness | 集成测试 | PTY |
+| --- | --- | --- |
+| `0.3.0-rc.3` | 通过，覆盖阻塞提问截止时间 | 8/8，含超时和及时作答 |
+| `0.3.0-rc.2` | 通过，按能力跳过三项新版截止时间用例 | 8/8 |
 
 ## 2026-12-15 · DSH 0.3.0-rc.2 适配（GitHub v0.2.19）
 
@@ -196,5 +209,7 @@ DSH_BIN=<target-dsh-bin> DSH_TEST_FIXTURE_HOME=<mock-fixture-home> \
 ```
 
 夹具应包含当前源码快照、mock bundle，且默认模型初始化为 `mock/mock-v1`；完整套件通过复制 Profile 创建新的临时 Home，避免此前测试保存的模型设置干扰回归。`DSH_TEST_OUTPUT_DIR` 可保留各场景日志；未设置时日志位于测试 Home 的 `pty-logs`，临时 Home 清理时会一并删除。
+
+使用 `0.3.0-rc.3` 的 mock Profile 跑整套 PTY 时，设置 `DSH_TEST_BLOCKING_QUESTIONS=1` 以执行阻塞提问用例。跨版本恢复可在 `test/pty-model-resume.py` 中同时设置 `DSH_TEST_SEED_BIN` 和 `DSH_TEST_SEED_HOME`。测试先用旧版 CLI 在种子 Home 生成会话，再复制到 `DSH_HOME` 中恢复。两边均使用隔离的 mock Profile，目标使用尚未生成 `sessions` 目录的新 Home。
 
 任何新增的 Agent-facing 功能都应先在本表新增对应的官方服务、事件和验证项，再实现 UI。

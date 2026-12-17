@@ -45,6 +45,7 @@ const BARE_CSI_CONTINUATION = /^\[(?:<|[?>]|[ABCDHFIO]$|[0-9;]+[ABCDHF~RcytnmuM]
 // that recovery without delaying ordinary typing in normal input flow.
 const LATE_MOUSE_REPORT_GRACE_MS = 1000
 const LATE_MOUSE_BODY_GRACE_MS = 10_000
+const PASTE_START = '\x1b[200~'
 const PASTE_INACTIVITY_TIMEOUT_MS = 30_000
 const PASTE_MAX_DURATION_MS = 5 * 60_000
 // Shorter prefixes stay ambiguous with real keys (Escape, Alt+O, Alt+], Alt+P,
@@ -62,10 +63,7 @@ export class InputRouter {
     this.buffer = ''
     this.bufferKind = undefined
     this.bufferContinuation = ''
-    this.inPaste = false
-    this.pasteBuffer = ''
-    this.pasteLastActivityAt = 0
-    this.pasteStartedAt = 0
+    this.resetPaste()
     this.flushTimer = null
     this.awaitingBareSgrIntroducer = false
     this.sgrIntroducerTimer = null
@@ -81,6 +79,8 @@ export class InputRouter {
     const pending = this.buffer
     const pendingKind = this.bufferKind
     const pendingContinuation = this.bufferContinuation
+    const pendingPasteOrigin = pending ? this.pasteOrigin : undefined
+    if (!this.inPaste) this.pasteOrigin = undefined
     let str = pending + incoming
     this.buffer = ''
     this.bufferKind = undefined
@@ -158,10 +158,7 @@ export class InputRouter {
       Date.now() - this.pasteLastActivityAt > PASTE_INACTIVITY_TIMEOUT_MS ||
       Date.now() - this.pasteStartedAt > PASTE_MAX_DURATION_MS
     )) {
-      this.inPaste = false
-      this.pasteBuffer = ''
-      this.pasteLastActivityAt = 0
-      this.pasteStartedAt = 0
+      this.resetPaste()
     }
     if (this.inPaste) {
       this.pasteLastActivityAt = Date.now()
@@ -170,11 +167,7 @@ export class InputRouter {
       if (endIdx !== -1) {
         const pasteContent = full.slice(0, endIdx)
         const remainder = full.slice(endIdx + 6)
-        this.inPaste = false
-        this.pasteBuffer = ''
-        this.pasteLastActivityAt = 0
-        this.pasteStartedAt = 0
-        this.app?.handlePaste?.(pasteContent)
+        this.completePaste(pasteContent)
         if (remainder) this.processInput(remainder)
         return
       } else {
@@ -231,22 +224,31 @@ export class InputRouter {
       }
 
       // 2. Bracketed paste start
-      if (str.startsWith('\x1b[200~', i)) {
+      const startsPaste = str.startsWith(PASTE_START, i)
+      const partialPasteStart = str[i] === '\x1b' && PASTE_START.startsWith(str.slice(i))
+      if (startsPaste || partialPasteStart) {
+        this.pasteOrigin = (i === 0 ? pendingPasteOrigin : undefined) ?? {
+          agent: this.app?.agent,
+          question: this.app?.questionPanel
+        }
+        if (!startsPaste) {
+          this.buffer = str.slice(i)
+          // Keep the ordinary Escape/CSI grace period while the marker is ambiguous.
+          this.bufferKind = this.buffer === '\x1b' ? undefined : 'escape-prefix'
+          this.setFlushTimer(150)
+          return
+        }
         this.inPaste = true
         this.pasteLastActivityAt = Date.now()
         this.pasteStartedAt = this.pasteLastActivityAt
-        i += 6
+        i += PASTE_START.length
         const remainder = str.slice(i)
         this.pasteBuffer = remainder
         const endIdx = this.pasteBuffer.indexOf('\x1b[201~')
         if (endIdx !== -1) {
           const pasteContent = this.pasteBuffer.slice(0, endIdx)
           const afterPaste = this.pasteBuffer.slice(endIdx + 6)
-          this.inPaste = false
-          this.pasteBuffer = ''
-          this.pasteLastActivityAt = 0
-          this.pasteStartedAt = 0
-          this.app?.handlePaste?.(pasteContent)
+          this.completePaste(pasteContent)
           if (afterPaste) this.processInput(afterPaste)
           return
         }
@@ -390,9 +392,11 @@ export class InputRouter {
       if (this.buffer) {
         const buf = this.buffer
         const kind = this.bufferKind
+        const origin = this.pasteOrigin
         this.buffer = ''
         this.bufferKind = undefined
         this.bufferContinuation = ''
+        this.pasteOrigin = undefined
         this.flushTimer = null
         if (kind === 'x10-mouse') return
         if (kind === 'escape-prefix') {
@@ -403,7 +407,8 @@ export class InputRouter {
         // flushes as one token; everything else (notably a double Escape) keeps
         // the original character-by-character delivery.
         if (buf === '\x1b' || buf === '\x1bO' || buf === '\x1b]' || buf === '\x1bP') {
-          this.app?.handleToken?.(buf)
+          // A delayed Escape must not cancel a replacement question.
+          if (buf !== '\x1b' || this.matchesInputOwner(origin)) this.app?.handleToken?.(buf)
           if (buf === '\x1b') {
             this.rememberBareSgrIntroducer()
             // A single flushed Escape can also be the head of a wheel report
@@ -430,10 +435,26 @@ export class InputRouter {
     this.buffer = ''
     this.bufferKind = undefined
     this.bufferContinuation = ''
+    this.resetPaste()
+  }
+
+  completePaste(content) {
+    // Chunks from a closed question or a switched session must not reach the new input.
+    const matchesOrigin = this.matchesInputOwner(this.pasteOrigin)
+    this.resetPaste()
+    if (matchesOrigin) this.app?.handlePaste?.(content)
+  }
+
+  matchesInputOwner(origin) {
+    return origin && this.app?.agent === origin.agent && this.app?.questionPanel === origin.question
+  }
+
+  resetPaste() {
     this.inPaste = false
     this.pasteBuffer = ''
     this.pasteLastActivityAt = 0
     this.pasteStartedAt = 0
+    this.pasteOrigin = undefined
   }
 
   rememberBareSgrIntroducer() {

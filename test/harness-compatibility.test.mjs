@@ -335,4 +335,89 @@ handleLocalCommand(renameApp, 'rename', '/rename unavailable')
 assert.equal(titleLogs.at(-1).level, 'error')
 assert.match(titleLogs.at(-1).text, /title service.*unavailable/)
 
-console.log('✓ Harness directory, credential and resumed-model compatibility passed')
+const deadlineRequest = new AbortController()
+const deadlineHeld = Promise.withResolvers()
+let deadlineObserved
+const deadlineApp = Object.assign(Object.create(TuiApp.prototype), {
+  ctx: { get: () => ({
+    async *watchTimeout(agent, id, signal) {
+      assert.equal(agent, deadlineApp.agent)
+      assert.equal(id, 'deadline')
+      deadlineObserved = signal
+      yield { remainingMs: 60_000 }
+      await deadlineHeld.promise
+      yield { held: true }
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    }
+  }) },
+  agent: { session: { id: 'timeout-owner' } },
+  log() {},
+  scheduleRender() {}
+})
+const deadlineAnswer = deadlineApp.openQuestion({
+  questions: [{ id: 'decision', question: 'Continue?', options: [{ label: 'Yes' }] }],
+  timeout: { id: 'deadline' },
+  signal: deadlineRequest.signal
+})
+const deadlineRejected = assert.rejects(deadlineAnswer, /user cancelled the question/)
+await delay(0)
+assert.match(deadlineApp.inputFrame(100).join('\n'), /Question expires in 60s/)
+deadlineHeld.resolve()
+await delay(0)
+assert.doesNotMatch(deadlineApp.inputFrame(100).join('\n'), /Question expires in/)
+assert.ok(deadlineApp.questionPanel, 'a Host hold leaves the question open')
+deadlineRequest.abort()
+await deadlineRejected
+assert.equal(deadlineObserved.aborted, true)
+assert.equal(deadlineApp.questionPanel, undefined)
+
+const liveQuestion = deadlineApp.openQuestion({
+  questions: [{ id: 'live', question: 'Keep this panel open?' }]
+})
+// Observe an unintended rejection if the cancelled request replaces this panel.
+void liveQuestion.catch(() => {})
+const livePanel = deadlineApp.questionPanel
+const expiredReason = Object.assign(new Error('user question timed out'), { code: 'ASK_TIMED_OUT' })
+await assert.rejects(deadlineApp.openQuestion({
+  questions: [{ id: 'stale', question: 'This request already expired' }],
+  timeout: { id: 'stale-deadline' },
+  signal: AbortSignal.abort(expiredReason)
+}), { code: 'ASK_TIMED_OUT' })
+assert.equal(deadlineApp.questionPanel, livePanel)
+const liveAnswer = { answers: [{ id: 'live', selected: [], custom: 'Yes' }] }
+deadlineApp.finishQuestion(undefined, liveAnswer)
+assert.deepEqual(await liveQuestion, liveAnswer)
+
+const staleFrame = Promise.withResolvers()
+const observerClosed = Promise.withResolvers()
+let staleObserver
+const switchedApp = Object.assign(Object.create(TuiApp.prototype), {
+  ctx: { get: () => ({
+    async *watchTimeout(_agent, _id, signal) {
+      staleObserver = signal
+      // Model a frame that was already in flight when cancellation arrived.
+      try { yield await staleFrame.promise } finally { observerClosed.resolve() }
+    }
+  }) },
+  agent: { session: { id: 'old-question-owner' } },
+  scheduleRender() {}
+})
+const staleAnswer = switchedApp.openQuestion({
+  questions: [{ id: 'old', question: 'Old session' }],
+  timeout: { id: 'old-deadline' }
+})
+const staleRejected = assert.rejects(staleAnswer, /user cancelled the question/)
+switchedApp.commitSessionState({ handle: { agent: { session: { id: 'new-question-owner' } } } })
+const freshAnswer = switchedApp.openQuestion({ questions: [{ id: 'new', question: 'New session' }] })
+const freshPanel = switchedApp.questionPanel
+staleFrame.resolve({ remainingMs: 60_000 })
+await observerClosed.promise
+await staleRejected
+assert.equal(staleObserver.aborted, true)
+assert.equal(switchedApp.questionPanel, freshPanel)
+assert.equal(freshPanel.timeoutSeconds, undefined)
+assert.doesNotMatch(switchedApp.inputFrame(100).join('\n'), /Question expires in/)
+switchedApp.finishQuestion(undefined, { answers: [] })
+await freshAnswer
+
+console.log('✓ Harness directory, credential, resumed-model and question deadline compatibility passed')

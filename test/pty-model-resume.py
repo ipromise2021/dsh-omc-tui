@@ -17,6 +17,9 @@ from pathlib import Path
 assert os.environ.get('DSH_HOME'), 'DSH_HOME must select an isolated mock Profile'
 DSH = os.environ.get('DSH_BIN') or shutil.which('dsh')
 assert DSH, 'DSH_BIN must select the target Harness runtime'
+SEED_DSH = os.environ.get('DSH_TEST_SEED_BIN')
+SEED_HOME = os.environ.get('DSH_TEST_SEED_HOME')
+assert bool(SEED_DSH) == bool(SEED_HOME), 'set both seed runtime and seed Home for cross-version recovery'
 version = subprocess.check_output([DSH, '--version'], text=True).strip()
 has_pending_selection = tuple(map(int, version.split('-')[0].split('.'))) >= (0, 2, 2)
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else '/tmp/dsh-tui-model-resume.log')
@@ -26,7 +29,7 @@ logs = bytearray()
 
 
 class Terminal:
-    def __init__(self, *args):
+    def __init__(self, *args, binary=DSH, home=os.environ['DSH_HOME']):
         self.output = bytearray()
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 140, 0, 0))
@@ -38,8 +41,8 @@ class Terminal:
                 os.dup2(slave, fd)
             os.close(self.master)
             os.close(slave)
-            os.environ.update(TERM='xterm-256color', DSH_TELEMETRY_MODE='DISABLED')
-            os.execv(DSH, [DSH, '--profile', 'tui', *args])
+            os.environ.update(TERM='xterm-256color', DSH_TELEMETRY_MODE='DISABLED', DSH_HOME=home)
+            os.execv(binary, [binary, '--profile', 'tui', *args])
         os.close(slave)
 
     def drain(self, seconds):
@@ -121,14 +124,23 @@ class Terminal:
 
 terminal = None
 try:
-    terminal = Terminal()
+    terminal = Terminal(binary=SEED_DSH or DSH, home=SEED_HOME or os.environ['DSH_HOME'])
     terminal.wait('type a message', timeout=40)
     terminal.wait('dsh-tui-mock-ready')
     terminal.model('mock-v2')
     terminal.command('/effort high', 'high (new sessions default)')
     terminal.probe('before-resume', 'mock-v2', 'high')
     terminal.command('/rename ' + TITLE, 'session renamed to: ' + TITLE)
-    terminal.command('/clear', 'Session cleared. New session started.')
+    if SEED_DSH:
+        terminal.exit()
+        terminal.close()
+        terminal = None
+        shutil.copytree(Path(SEED_HOME) / 'sessions', Path(os.environ['DSH_HOME']) / 'sessions')
+        terminal = Terminal()
+        terminal.wait('type a message', timeout=40)
+        terminal.wait('dsh-tui-mock-ready', timeout=40)
+    else:
+        terminal.command('/clear', 'Session cleared. New session started.')
     terminal.model('mock-v1')
     terminal.command('/effort off', 'off (new sessions default)')
     terminal.probe('other-default', 'mock-v1', 'off')

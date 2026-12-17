@@ -378,6 +378,41 @@ router.processInput('1~')
 assert.deepEqual(pasteEvents, ['hello world'], 'Bracketed paste with split closing marker must resolve successfully')
 assert.equal(router.inPaste, false, 'inPaste must be reset to false')
 
+// A question can time out while the terminal is still transmitting an answer.
+tokenEvents = []
+pasteEvents = []
+mockApp.questionPanel = {}
+router.processInput('\x1b[200~answer for the old question')
+mockApp.questionPanel = undefined
+router.processInput('\x1b[201~r')
+assert.deepEqual(pasteEvents, [], 'closing the question must discard its pending paste')
+assert.deepEqual(tokenEvents, ['r'], 'the first key after a discarded paste still belongs to the composer')
+
+mockApp.questionPanel = {}
+router.processInput('\x1b[2')
+mockApp.questionPanel = undefined
+router.processInput('00~answer for the old question\x1b[201~')
+assert.deepEqual(pasteEvents, [], 'a split opening marker must keep the original question owner')
+
+tokenEvents = []
+mockApp.questionPanel = {}
+router.processInput('\x1b')
+mockApp.questionPanel = {}
+await new Promise(resolve => setTimeout(resolve, 200))
+assert.deepEqual(tokenEvents, [], 'a buffered Escape must not cancel a replacement question')
+router.processInput('\x1b')
+await new Promise(resolve => setTimeout(resolve, 200))
+assert.deepEqual(tokenEvents, ['\x1b'], 'Escape still cancels the question it belongs to')
+delete mockApp.questionPanel
+
+pasteEvents = []
+mockApp.agent = {}
+router.processInput('\x1b[200~draft from the old session')
+mockApp.agent = {}
+router.processInput('\x1b[201~')
+assert.deepEqual(pasteEvents, [], 'switching sessions must discard the outgoing paste')
+delete mockApp.agent
+
 // A paste start without its closing marker must not leave the composer
 // permanently unresponsive after the terminal has been asleep for hours.
 tokenEvents = []

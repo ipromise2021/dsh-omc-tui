@@ -79,6 +79,25 @@ class MockAdapter {
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
     }
+    if (queuePrompt === 'smoke-question-expire' || queuePrompt === 'smoke-question-answer') {
+      const id = queuePrompt
+      const result = messages.findLast(message => message.role === 'tool' && message.source?.callId === id)
+      if (result) {
+        const content = JSON.stringify(result.content)
+        const text = ['TIMEOUT_PROBE_EXPIRED', 'TIMEOUT_PROBE_ANSWERED'].find(marker => content.includes(marker))
+          ?? 'TIMEOUT_PROBE_FAILED'
+        yield { type: 'text-delta', index: 0, text }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      } else {
+        const args = '{}'
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id, name: 'mock_blocking_question', argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'mock_blocking_question', arguments: args } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      }
+      return
+    }
     if (queuePrompt === 'smoke-plan') {
       const result = messages.findLast(message => message.role === 'tool' && message.source?.callId === 'plan-review-1')
       if (result) {
@@ -354,9 +373,38 @@ export function apply(ctx) {
       }
     }
   })
+  const removeBlockingQuestion = ctx.tools.register({
+    name: 'mock_blocking_question',
+    description: 'Ask one question with a deadline for terminal regression tests.',
+    parameters: {},
+    output: {
+      schema: { type: 'object', properties: { outcome: { type: 'string' } }, required: ['outcome'] },
+      render(_args, value) {
+        return [{ type: 'text', text: value.outcome }]
+      }
+    },
+    async execute(_args, exec) {
+      const agent = exec.agent ?? ctx.agents.currentInitiator()
+      const service = agent?.ctx?.get?.('userQuestions') ?? ctx.get('userQuestions')
+      if (typeof service?.watchTimeout !== 'function') throw new Error('test requires blocking question deadlines')
+      try {
+        const reply = await service.ask({
+          agent,
+          signal: exec.signal,
+          timeoutMs: 3000,
+          questions: [{ id: 'deadline', question: 'Answer before the deadline?', options: [{ label: 'Yes' }] }]
+        })
+        return { outcome: reply.answers[0]?.selected[0] === 'Yes' ? 'TIMEOUT_PROBE_ANSWERED' : 'TIMEOUT_PROBE_FAILED' }
+      } catch (error) {
+        if (error.code !== 'ASK_TIMED_OUT') throw error
+        return { outcome: 'TIMEOUT_PROBE_EXPIRED' }
+      }
+    }
+  })
   // PTY drivers wait for registration, independent of bundled/user skill counts.
   process.stderr.write('dsh-tui-mock-ready\n')
   return () => {
+    removeBlockingQuestion()
     removeReadTool()
     removeTool()
     removeSkill()

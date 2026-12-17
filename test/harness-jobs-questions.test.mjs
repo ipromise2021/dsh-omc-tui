@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { TuiApp } from '../src/index.js'
 
 const runtimeRequire = createRequire(resolve(process.env.DSH_RUNTIME_DIR ?? '.', 'package.json'))
@@ -155,7 +156,71 @@ test('Questions follow the active Agent across a session switch', questionsTestO
   assert.deepEqual(await switchedQuestion, answer)
 })
 
-test('Switching sessions moves a legacy question provider to the new agent context', () => {
+test('A blocking question displays the Harness deadline and closes when it expires', questionsTestOptions, async (t) => {
+  const { ctx, app, createAgent } = await createHarness(t, UserQuestions)
+  if (typeof ctx.userQuestions.watchTimeout !== 'function') return t.skip('runtime has no blocking question deadlines')
+  app.agent = (await createAgent('question-deadline-owner')).agent
+  app.installQuestionHandler()
+  const logs = []
+  app.log = (_, text) => logs.push(text)
+  const questions = [{ id: 'decision', question: 'Proceed?', options: [{ label: 'Yes' }] }]
+
+  const expired = assert.rejects(ctx.userQuestions.ask({ agent: app.agent, questions, timeoutMs: 1200 }), {
+    code: 'ASK_TIMED_OUT'
+  })
+  // The first value arrives from the Host iterator, after the panel mounts.
+  for (let index = 0; index < 40 && app.questionPanel?.timeoutSeconds === undefined; index += 1) {
+    await delay(10)
+  }
+  assert.match(app.inputFrame(100).join('\n'), /Question expires in [12]s/)
+  await expired
+  assert.equal(app.questionPanel, undefined)
+  assert.deepEqual(logs, ['Question timed out.'])
+
+  app.handleQuestionToken('1')
+  const next = ctx.userQuestions.ask({ agent: app.agent, questions, timeoutMs: 2000 })
+  app.handleQuestionToken('1')
+  assert.deepEqual(await next, { answers: [{ id: 'decision', selected: ['Yes'] }] })
+  assert.equal(app.questionPanel, undefined)
+})
+
+test('An external cancellation closes a blocking question without reporting expiry', questionsTestOptions, async (t) => {
+  const { ctx, app, createAgent } = await createHarness(t, UserQuestions)
+  if (typeof ctx.userQuestions.watchTimeout !== 'function') return t.skip('runtime has no blocking question deadlines')
+  app.agent = (await createAgent('question-cancel-owner')).agent
+  app.installQuestionHandler()
+  const logs = []
+  app.log = (_, text) => logs.push(text)
+  const cancel = new AbortController()
+  const questions = [{ id: 'decision', question: 'Proceed?', options: [{ label: 'Yes' }] }]
+  const cancelled = assert.rejects(ctx.userQuestions.ask({
+    agent: app.agent, questions, timeoutMs: 2000, signal: cancel.signal
+  }), { code: 'ASK_ABORTED' })
+  cancel.abort()
+  await cancelled
+  assert.equal(app.questionPanel, undefined)
+  assert.deepEqual(logs, [])
+})
+
+test('The Host rejects a late selection even before its timeout callback can run', questionsTestOptions, async (t) => {
+  const { ctx, app, createAgent } = await createHarness(t, UserQuestions)
+  if (typeof ctx.userQuestions.watchTimeout !== 'function') return t.skip('runtime has no blocking question deadlines')
+  app.agent = (await createAgent('question-deadline-race')).agent
+  app.installQuestionHandler()
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const questions = [{ id: 'decision', question: 'Proceed?', options: [{ label: 'Yes' }] }]
+  const expired = assert.rejects(ctx.userQuestions.ask({ agent: app.agent, questions, timeoutMs: 1000 }), {
+    code: 'ASK_TIMED_OUT'
+  })
+  assert.ok(app.questionPanel)
+  now += 1001
+  app.handleQuestionToken('1')
+  await expired
+  assert.equal(app.questionPanel, undefined)
+})
+
+test('Switching sessions rejects a late request from the detached legacy provider', async () => {
   const registered = new Map()
   const agentHandle = (id) => {
     const service = {
@@ -171,11 +236,19 @@ test('Switching sessions moves a legacy question provider to the new agent conte
   }
   const first = agentHandle('legacy-first')
   const second = agentHandle('legacy-second')
-  const app = Object.assign(Object.create(TuiApp.prototype), { agent: first.agent })
+  const app = Object.assign(Object.create(TuiApp.prototype), { agent: first.agent, scheduleRender() {} })
   app.installQuestionHandler()
   assert.deepEqual([...registered.keys()], ['legacy-first'])
+  const detachedProvider = registered.get('legacy-first')
   app.commitSessionState({ handle: second })
   assert.deepEqual([...registered.keys()], ['legacy-second'])
+  const questions = [{ id: 'decision', question: 'Proceed?', options: [{ label: 'Yes' }] }]
+  const answer = registered.get('legacy-second').ask({ questions })
+  const panel = app.questionPanel
+  await assert.rejects(detachedProvider.ask({ questions }), /user cancelled the question/)
+  assert.equal(app.questionPanel, panel)
+  app.handleQuestionToken('1')
+  assert.deepEqual(await answer, { answers: [{ id: 'decision', selected: ['Yes'] }] })
 })
 
 test('effective Harness permissions follow sandbox policy changes after a named preset', async (t) => {

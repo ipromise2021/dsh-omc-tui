@@ -165,6 +165,31 @@ try:
     drain(1.0)
     snapshot("question-cancelled")
 
+    if os.environ.get("DSH_TEST_BLOCKING_QUESTIONS") == "1":
+        send("smoke-question-expire\r")
+        assert wait_for("Answer before the deadline?", 15), "blocking question did not open"
+        assert wait_for("Question expires in", 5), "blocking question countdown not shown"
+        send("\x1b[200~old-question-draft-marker")
+        assert wait_for("Question timed out.", 10), "timeout was not distinguished from user cancellation"
+        assert wait_for("TIMEOUT_PROBE_EXPIRED", 10), "Harness did not report ASK_TIMED_OUT"
+        snapshot("question-expired")
+        assert "Question expires in" not in current_frame(), "expired countdown still visible"
+        assert "Answer before the deadline?" not in current_frame(), "expired question still visible"
+
+        # Discard the expired panel's paste and route keys after it normally.
+        send("\x1b[201~1")
+        snapshot("after-late-selection")
+        assert "old-question-draft-marker" not in current_frame(), "expired question paste leaked into the draft"
+        assert "❯ 1" in current_frame(), "late key was routed to the expired question"
+        send("\x7f")
+        send("smoke-question-answer\r")
+        buf = b""
+        assert wait_for("Question expires in", 15), "a new blocking question did not open"
+        send("1")
+        assert wait_for("TIMEOUT_PROBE_ANSWERED", 10), "answer before timeout did not settle normally"
+        snapshot("question-answered")
+        assert "Question timed out." not in current_frame().split("smoke-question-answer")[-1], "answered question expired"
+
     # 13. quit
     send("\x03")
     deadline = time.time() + 15

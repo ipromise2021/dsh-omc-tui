@@ -475,7 +475,7 @@ export class TuiApp {
     this.filePicker = undefined // { baseDir, entries, selected }
     this.pendingApproval = undefined
     this.approvalQueue = []
-    this.questionPanel = undefined // { questions, index, selected, selectedOptions, answers, resolve, reject, abortCleanup }
+    this.questionPanel = undefined
     this.questionHandlerDispose = undefined
     this.pendingImages = [] // ImageDraft[] waiting for the next submit
     this.cachedModelEntries = undefined // Cached official model catalog entries for capability lookup
@@ -2745,17 +2745,27 @@ export class TuiApp {
   installQuestionHandler() {
     this.questionHandlerDispose?.()
     const service = this.userQuestions
-    if (typeof service?.registerProvider === 'function') {
-      this.questionHandlerDispose = service.registerProvider({ ask: (request) => this.openQuestion(request) })
-      return
+    const owner = this.agent
+    let listening = true
+    const accepts = (request) => listening && owner && this.agent === owner && (!request.agent || request.agent === owner)
+    const dispose = typeof service?.registerProvider === 'function'
+      ? service.registerProvider({
+        ask: (request) => accepts(request)
+          ? this.openQuestion(request)
+          : Promise.reject(new Error('user cancelled the question'))
+      })
+      : this.ctx?.on?.('user-questions/request', (request, next) => accepts(request) ? this.openQuestion(request) : next())
+    this.questionHandlerDispose = () => {
+      listening = false
+      dispose?.()
     }
-    this.questionHandlerDispose = this.ctx?.on?.('user-questions/request', (request, next) => {
-      if (!this.agent || (request.agent && request.agent !== this.agent)) return next()
-      return this.openQuestion(request)
-    })
   }
 
   openQuestion(request) {
+    const signal = request?.signal
+    const expired = () => request.timeout && signal?.reason?.code === 'ASK_TIMED_OUT'
+    const abortError = () => expired() ? signal.reason : new Error('user cancelled the question')
+    if (signal?.aborted) return Promise.reject(abortError())
     const questions = Array.isArray(request?.questions) ? request.questions.filter(Boolean) : []
     if (questions.length === 0) return Promise.reject(new Error('ask_user_question returned no questions'))
     if (this.questionPanel) this.finishQuestion(new Error('a previous question was replaced'))
@@ -2776,17 +2786,60 @@ export class TuiApp {
       this.questionPanel = panel
       this.input = ''
       this.cursor = 0
-      if (request?.signal) {
-        const onAbort = () => this.finishQuestion(new Error('user cancelled the question'))
-        if (request.signal.aborted) {
-          this.finishQuestion(new Error('user cancelled the question'))
+      if (signal) {
+        const onAbort = () => {
+          if (this.questionPanel !== panel) return
+          this.finishQuestion(abortError())
+          if (expired()) this.log('error', 'Question timed out.')
+        }
+        if (signal.aborted) {
+          onAbort()
           return
         }
-        request.signal.addEventListener('abort', onAbort, { once: true })
-        panel.abortCleanup = () => request.signal.removeEventListener('abort', onAbort)
+        signal.addEventListener('abort', onAbort, { once: true })
+        panel.abortCleanup = () => signal.removeEventListener('abort', onAbort)
       }
       this.scheduleRender()
+      if (request.timeout) void this.observeQuestionTimeout(panel, request)
     })
+  }
+
+  async observeQuestionTimeout(panel, request) {
+    const service = this.userQuestions
+    const agent = request.agent ?? this.agent
+    if (!agent || typeof service?.watchTimeout !== 'function') return
+
+    const observer = new AbortController()
+    let timer
+    panel.timeoutCleanup = () => {
+      clearInterval(timer)
+      observer.abort()
+    }
+    try {
+      for await (const event of service.watchTimeout(agent, request.timeout.id, observer.signal)) {
+        if (this.questionPanel !== panel) break
+        clearInterval(timer)
+        if (event.held) {
+          panel.timeoutSeconds = undefined
+          this.scheduleRender()
+          continue
+        }
+        const deadline = performance.now() + event.remainingMs
+        const update = () => {
+          if (this.questionPanel !== panel) return
+          const seconds = Math.max(0, Math.ceil((deadline - performance.now()) / 1000))
+          if (seconds === panel.timeoutSeconds) return
+          panel.timeoutSeconds = seconds
+          this.scheduleRender()
+          if (seconds === 0) clearInterval(timer)
+        }
+        timer = setInterval(update, 200)
+        timer.unref?.()
+        update()
+      }
+    } catch {
+      // The Host still owns expiry and will close the panel via request.signal.
+    }
   }
 
   finishQuestion(error, answer) {
@@ -2796,6 +2849,7 @@ export class TuiApp {
     this.input = ''
     this.cursor = 0
     panel.abortCleanup?.()
+    panel.timeoutCleanup?.()
     if (error) panel.reject(error)
     else panel.resolve(answer)
     this.scheduleRender()
@@ -8594,7 +8648,9 @@ export class TuiApp {
       const hint = this.questionPanel.customEditing
         ? 'type your answer · ↑ return to options · Shift+Enter newline · Enter submit'
         : '↑↓ choose · Enter select or type your own answer · Tab next'
-      return [`${prompt}${ANSI.muted}${truncateWidth(hint, Math.max(10, columns - prefixWidth - 1))}${ANSI.reset}`]
+      const remaining = this.questionPanel.timeoutSeconds
+      const questionHint = remaining === undefined ? hint : `Question expires in ${remaining}s · ${hint}`
+      return [`${prompt}${ANSI.muted}${truncateWidth(questionHint, Math.max(10, columns - prefixWidth - 1))}${ANSI.reset}`]
     }
     if (this.commandPalette) {
       const query = this.commandPalette.query
