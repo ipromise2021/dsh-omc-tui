@@ -4,6 +4,11 @@
 
 ---
 
+## v0.2.20-rc.2 · 2026-12-24
+
+- 适配 DSH `0.3.0-rc.5`。PowerShell 的命令摘要可直接使用 `command`，无需 `description`。
+- Bash 和 PowerShell 超时转后台后，TUI 根据 Shell 结果和对应的 Harness Jobs 事件显示交接。普通命令即使打印相同的提示，也会按正常完成显示。
+
 ## v0.2.20-rc.1 · 2026-12-17
 
 - 适配 DSH `0.3.0-rc.3` 的阻塞提问。TUI 显示 Harness 提供的倒计时，超时后关闭面板并恢复普通输入。

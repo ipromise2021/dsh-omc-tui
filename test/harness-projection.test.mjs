@@ -2,8 +2,58 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { TuiApp } from '../src/index.js'
 import { permissionFromEvents } from '../src/core/events.js'
+import { summarizeToolCall } from '../src/renderer/activity.js'
 import { visibleOf, widthOf } from '../src/renderer/ansi.js'
 import { renderQuestionPanel } from '../src/panels/question-panel.js'
+
+test('a shell timeout reports a background handoff in live and restored activity', () => {
+  const output = 'partial output\n[still running after 250.5ms; moved to background job job-7]'
+  const call = { type: 'tool/call', data: { name: 'pwsh', callId: 'call-7', arguments: '{"command":"Get-Date"}' } }
+  const result = { type: 'tool/result', data: {
+    message: { source: { callId: 'call-7' }, content: [{ type: 'text', text: output }] }
+  } }
+  const events = [call, result]
+  const session = { snapshotEvents: () => events }
+  const app = Object.assign(Object.create(TuiApp.prototype), {
+    agent: { session }, streaming: {}, scheduleRender() {}, refreshGitStatus() {}, jobSnapshots: () => []
+  })
+
+  // A normally completed command can print exactly the same line to stdout.
+  app.onSessionEvent(session, result)
+  assert.equal(app.message, 'tool complete')
+  assert.deepEqual(app.recentUsage().toolDetails, ['✓ Exec: Get-Date'])
+
+  const registration = { type: 'job/registered', data: {
+    jobId: 'job-7', kind: 'pwsh', toolCall: { callId: 'other-call' }
+  } }
+  events.splice(1, 0, registration)
+  app.onSessionEvent(session, result)
+  assert.equal(app.message, 'tool complete')
+
+  registration.data.toolCall.callId = 'call-7'
+  registration.data.jobId = 'different-job'
+  app.onSessionEvent(session, result)
+  assert.equal(app.message, 'tool complete')
+
+  registration.data.jobId = 'job-7'
+  app.onSessionEvent(session, result)
+  assert.equal(app.message, 'shell moved to background · /jobs')
+  assert.equal(summarizeToolCall(call).text, 'PowerShell(Get-Date)')
+  assert.deepEqual(app.recentUsage().toolDetails, ['→ Exec: Get-Date · background'])
+  registration.type = 'job/settled'
+  assert.deepEqual(app.recentUsage().toolDetails, ['→ Exec: Get-Date · background'])
+
+  result.data.message.isError = true
+  app.onSessionEvent(session, result)
+  assert.equal(app.message, 'tool error · error')
+  assert.deepEqual(app.recentUsage().toolDetails, ['! Exec: Get-Date'])
+
+  result.data.message.isError = false
+  call.data.name = 'read_file'
+  app.onSessionEvent(session, result)
+  assert.equal(app.message, 'tool complete')
+  assert.deepEqual(app.recentUsage().toolDetails, ['✓ Read'])
+})
 
 test('effective permissions supersede a stale preset on replay and on live policy changes', () => {
   const events = [{ type: 'permission/preset', data: { preset: 'workspace-write' } }]

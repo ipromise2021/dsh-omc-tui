@@ -11,6 +11,7 @@
 
 > **[已发布的 TUI v0.2.19](https://github.com/ipromise2021/dsh-omc-tui/releases/tag/v0.2.19) 适配 DSH `0.3.0-rc.2`，保留 `0.2.2-rc.5` 和 `0.2.3-alpha.2` 兼容性。**
 > **[TUI v0.2.20-rc.1](https://github.com/ipromise2021/dsh-omc-tui/releases/tag/v0.2.20-rc.1) 适配 DSH `0.3.0-rc.3`。预发布安装方法见[安装和启动](#安装和启动)，验证范围见[兼容性契约](HARNESS_COMPATIBILITY.md)。**
+> **[TUI v0.2.20-rc.2](https://github.com/ipromise2021/dsh-omc-tui/releases/tag/v0.2.20-rc.2) 适配 DSH `0.3.0-rc.5`。预发布安装方法见[安装和启动](#安装和启动)。**
 > **TUI `v0.2.17` 配套 DSH `v0.2.0-rc.2`，请按版本匹配安装。**
 
 独立视口差分渲染，提供图片输入、划选回看、任务与 Plan 面板、行内审批和 Danger Guard 看门狗。
@@ -122,7 +123,7 @@ DeepSeek-V41-Flash（模型 ID `deepseek-flash`）现为上游默认模型，支
 
 ## 环境要求
 
-- Node.js `22.19+`（22.x）或 `24.2+`。DSH `0.2.2` rc 要求 `24.9+`，`0.2.3-alpha.2` 以及 `0.3.0-rc.2`、`0.3.0-rc.3` 要求 `^24.22.3 || >=26.13.1`
+- Node.js `22.19+`（22.x）或 `24.2+`。DSH `0.2.2` rc 要求 `24.9+`，`0.2.3-alpha.2` 以及 `0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.5` 要求 `^24.22.3 || >=26.13.1`
 - npm 和 GitHub 上的 TUI `0.2.19` 支持 DSH `0.2.2-rc.3` / `rc.5`、`0.2.3-alpha.2` 和 `0.3.0-rc.2`。DSH `0.3.0-rc.3` 搭配 TUI `0.2.20-rc.1`
 - 支持 ANSI 256 色的终端
 - 图片显示建议使用 iTerm2 或支持 Kitty Graphics 的终端
@@ -150,6 +151,13 @@ npx --yes @deepseek-ai/dsh@0.3.0-rc.2 --profile tui
 ```sh
 npx --yes @deepseek-ai/dsh@0.3.0-rc.3 plugin --profile tui add dsh-omc-tui@0.2.20-rc.1
 npx --yes @deepseek-ai/dsh@0.3.0-rc.3 --profile tui
+```
+
+使用 DSH `0.3.0-rc.5` 时，从 npm 安装 `dsh-omc-tui@0.2.20-rc.2`：
+
+```sh
+npx --yes @deepseek-ai/dsh@0.3.0-rc.5 plugin --profile tui add dsh-omc-tui@0.2.20-rc.2
+npx --yes @deepseek-ai/dsh@0.3.0-rc.5 --profile tui
 ```
 
 如果已经全局安装 DSH，也可以直接运行：
@@ -181,9 +189,9 @@ omc
 本仓库的 `.nvmrc` 使用 Node.js `24.22.3`。建议用单独的 `DSH_HOME` 试运行，避免影响日常配置。
 
 ```sh
-export DSH_HOME=/private/tmp/dsh-tui-rc3-dev
-npx --yes @deepseek-ai/dsh@0.3.0-rc.3 plugin --profile tui add /absolute/path/to/dsh-omc-tui
-npx --yes @deepseek-ai/dsh@0.3.0-rc.3 --profile tui
+export DSH_HOME=/private/tmp/dsh-tui-rc5-dev
+npx --yes @deepseek-ai/dsh@0.3.0-rc.5 plugin --profile tui add /absolute/path/to/dsh-omc-tui
+npx --yes @deepseek-ai/dsh@0.3.0-rc.5 --profile tui
 ```
 
 ## 常用快捷键

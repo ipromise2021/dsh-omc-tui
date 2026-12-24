@@ -1,5 +1,5 @@
 import { safe, shorten, formatDurationMs, textOf } from './ansi.js'
-import { toolCallId, toolResultFailure } from '../core/session-events.js'
+import { sessionEvents, toolCallId, toolResultFailure } from '../core/session-events.js'
 
 export function isToolEvent(type) {
   return type === 'tool/call' ||
@@ -154,10 +154,24 @@ export function toolResultText(data = {}) {
     resultTextFrom(data.stderr)
 }
 
+export function shellResultPromoted(name, data, session, events) {
+  const kind = String(name ?? '').toLowerCase()
+  if (kind !== 'bash' && kind !== 'pwsh') return false
+  const callId = toolCallId(data)
+  const footer = /(?:^|\n)\[still running after [^;\r\n]+ms; moved to background job ([^\s\]]+)\]$/
+  const jobId = footer.exec(toolResultText(data))?.[1]
+  if (!jobId || callId === undefined) return false
+  // A successful shell command can print the same footer. Confirm the Job in the Session history.
+  return (events ?? sessionEvents(session)).some(({ type, data: job }) =>
+    (type === 'job/registered' || type === 'job/settled') &&
+    job?.jobId === jobId && job.kind === kind && job.toolCall?.callId === callId
+  )
+}
+
 export function summarizeToolCall(call, maxWidth = 60) {
   const args = parseToolArgs(call.data?.arguments)
   const name = safe(call.data?.name || 'tool')
-  const isBash = /bash|shell|terminal|exec|run_command/i.test(name)
+  const isShell = /bash|shell|terminal|exec|run_command|^pwsh$/i.test(name)
   const isRunCode = /^run_?code$/i.test(name)
   const isSkill = /^skill$/i.test(name)
   const isWrite = /write|create|save/i.test(name)
@@ -166,9 +180,10 @@ export function summarizeToolCall(call, maxWidth = 60) {
   const isSubagent = /subagent|agent|task|delegate/i.test(name)
   const isJob = /job|manage_task|job_output|job_status/i.test(name)
 
-  if (isBash) {
+  if (isShell) {
     const cmd = args.command ?? args.cmd ?? args.script ?? args.CommandLine ?? ''
-    return { name: 'Bash', target: String(cmd), text: `Bash(${shorten(String(cmd), maxWidth)})` }
+    const label = /^pwsh$/i.test(name) ? 'PowerShell' : 'Bash'
+    return { name: label, target: String(cmd), text: `${label}(${shorten(String(cmd), maxWidth)})` }
   }
   if (isRunCode) {
     const code = args.code ?? args.script ?? args.source ?? ''

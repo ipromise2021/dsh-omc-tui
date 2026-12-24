@@ -48,6 +48,7 @@ import {
   mergeTranscriptDocuments,
   hasTurnHeaderInCurrentTurn,
   groupActivitySpans,
+  shellResultPromoted,
   todoPlanFromRunCode,
   ViewportState,
   ScreenRenderer,
@@ -1943,7 +1944,9 @@ export class TuiApp {
           }
           toolName ??= this.streaming.tool?.name
           this.streaming.tool = undefined
-          this.message = toolResultFailure(event.data) ? `tool error · ${toolResultError(event.data).code}` : 'tool complete'
+          this.message = 'tool complete'
+          if (toolResultFailure(event.data)) this.message = `tool error · ${toolResultError(event.data).code}`
+          else if (shellResultPromoted(toolName, event.data, session)) this.message = 'shell moved to background · /jobs'
           void this.refreshGitStatus({ force: this.toolMayChangeWorkspace(toolName) })
         }
         break
@@ -3918,7 +3921,7 @@ export class TuiApp {
 
   toolMayChangeWorkspace(name) {
     const normalized = String(name ?? '').toLowerCase()
-    return /(?:edit|write|replace|patch|bash|shell|exec|command|run|delete|remove|move|rename|mkdir|touch)/.test(normalized)
+    return /(?:edit|write|replace|patch|bash|shell|exec|command|run|delete|remove|move|rename|mkdir|touch)|^pwsh$/.test(normalized)
   }
 
   async showHooks() {
@@ -6235,10 +6238,12 @@ export class TuiApp {
           })
           const isError = result && toolResultFailure(result.data)
           const isPending = !result && this.active
-          const icon = isError ? '!' : (isPending ? '◐' : '✓')
-
           const rawName = String(call.data?.name ?? 'tool')
           const normalizedName = rawName.toLowerCase()
+          let icon = '✓'
+          if (isError) icon = '!'
+          else if (result && shellResultPromoted(rawName, result.data, this.agent?.session, events)) icon = '→'
+          else if (isPending) icon = '◐'
           let action = rawName
           let target = ''
           let args = {}
@@ -6261,7 +6266,7 @@ export class TuiApp {
           } else if (normalizedName.includes('grep') || normalizedName.includes('search')) {
             action = 'Grep'
             if (targetQuery) target = `: "${String(targetQuery).slice(0, 12)}"`
-          } else if (normalizedName.includes('command') || normalizedName.includes('bash') || normalizedName.includes('exec') || normalizedName.includes('run')) {
+          } else if (normalizedName === 'pwsh' || /command|bash|exec|run/.test(normalizedName)) {
             action = 'Exec'
             if (targetCmd) target = `: ${String(targetCmd).split(' ')[0]}`
           } else if (normalizedName.includes('skill')) {
@@ -6292,7 +6297,9 @@ export class TuiApp {
             })
           }
         }
-        return [...grouped.values()].slice(-3).map(({ icon, action, target, count }) => `${icon} ${action}${count > 1 ? ` ×${count}` : ''}${target}`)
+        return [...grouped.values()].slice(-3).map(({ icon, action, target, count }) =>
+          `${icon} ${action}${count > 1 ? ` ×${count}` : ''}${target}${icon === '→' ? ' · background' : ''}`
+        )
       })(),
       skills: [...new Set(skills)].slice(-2),
       jobs: this.jobSnapshots().filter((job) => job.status === 'running' || job.status === 'stopping')
