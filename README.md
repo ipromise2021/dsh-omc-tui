@@ -4,7 +4,7 @@
 
 [![GitHub](https://img.shields.io/badge/GitHub-ipromise2021%2Fdsh--omc--tui-181717?style=flat-square&logo=github)](https://github.com/ipromise2021/dsh-omc-tui)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-[![DeepSeek Harness](https://img.shields.io/badge/Harness-0.3.0--rc.2-00bcd4?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![DeepSeek Harness](https://img.shields.io/badge/Harness-0.3.0--rc.5-00bcd4?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node.js](https://img.shields.io/badge/Node.js-22.19%2B%20%7C%2024.2%2B-green?style=flat-square)](package.json)
 
 **DeepSeek Harness 的终端原生 TUI**
@@ -51,6 +51,12 @@ npx --yes @deepseek-ai/dsh@0.2.1-rc.5 --profile tui
 | 会话恢复 | 从 Harness 的 durable session events 重建 TUI 视图 |
 
 插件通过 Harness API 创建和恢复 Agent、提交业务操作；会话与权限不在插件内另建真相源。`!` Shell 进程属于当前 TUI，若 Jobs 服务无法注册，后台任务会暂存在当前进程内，退出后不能从该本地列表恢复。`standard`、`ptc`、`minimal`、`cordis` 四种 Agent preset 由 DSH preset registry 组合；`/preset` 可查看和切换，已有对话时会先确认新建会话。
+
+## DSH `0.3.0-rc.5` 适配
+
+PowerShell 的命令摘要可直接使用 `command`，无需 `description`。Bash 和 PowerShell 超时转后台时，TUI 将工具结果末尾的交接标记与同次调用的 Harness Jobs 事件核对，状态栏显示已交接，实际任务状态和输出可在 `/jobs` 查看。普通 Shell 命令即使打印相同的提示，也按正常完成显示。
+
+`0.2.3-alpha.2`、`0.3.0-rc.2`、`0.3.0-rc.3` 和 `0.3.0-rc.5` 均通过 Harness 集成与八组 PTY 回归。`rc.3` 与 `rc.5` 额外验证了提问超时、取消和及时作答，用 `rc.2`、`rc.3` 生成的会话在 `rc.5` 验证了 `/resume`、`-c`、模型、effort 和图片路由。PowerShell 覆盖 TUI 事件投影，Windows 上的真实 PowerShell 执行未验证。详见[兼容性契约](HARNESS_COMPATIBILITY.md)。
 
 ## DSH `0.3.0-rc.3` 适配
 
@@ -124,7 +130,7 @@ DeepSeek-V41-Flash（模型 ID `deepseek-flash`）现为上游默认模型，支
 ## 环境要求
 
 - Node.js `22.19+`（22.x）或 `24.2+`。DSH `0.2.2` rc 要求 `24.9+`，`0.2.3-alpha.2` 以及 `0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.5` 要求 `^24.22.3 || >=26.13.1`
-- npm 和 GitHub 上的 TUI `0.2.19` 支持 DSH `0.2.2-rc.3` / `rc.5`、`0.2.3-alpha.2` 和 `0.3.0-rc.2`。DSH `0.3.0-rc.3` 搭配 TUI `0.2.20-rc.1`
+- npm 和 GitHub 上的 TUI `0.2.19` 支持 DSH `0.2.2-rc.3` / `rc.5`、`0.2.3-alpha.2` 和 `0.3.0-rc.2`。DSH `0.3.0-rc.3` 搭配 TUI `0.2.20-rc.1`，DSH `0.3.0-rc.5` 搭配 TUI `0.2.20-rc.2`
 - 支持 ANSI 256 色的终端
 - 图片显示建议使用 iTerm2 或支持 Kitty Graphics 的终端
 
