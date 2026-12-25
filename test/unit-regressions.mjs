@@ -16,7 +16,7 @@ import { renderJobPanel } from '../src/panels/jobs-panel.js'
 import { renderExitConfirm } from '../src/panels/exit-confirm.js'
 import { renderExportConfirm } from '../src/panels/export-confirm.js'
 import { renderModelPicker, filterModelEntries } from '../src/panels/model-picker.js'
-import { renderProviderList } from '../src/panels/provider-panel.js'
+import { renderDiscoverModelsModal, renderProviderForm, renderProviderList, renderProviderModels } from '../src/panels/provider-panel.js'
 import { renderQuestionPanel } from '../src/panels/question-panel.js'
 import { renderSessionPicker } from '../src/panels/session-picker.js'
 import { renderSkillsPanel } from '../src/panels/skills-panel.js'
@@ -4763,6 +4763,274 @@ inertDispose()
   }
   await TuiApp.prototype.saveProviderForm.call(mockMissingCredsApp)
   assert.match(mockMissingCredsApp.providerPanel.formError, /credentials.*不可用/, 'Error reported when credentials service missing')
+
+  // Built-in catalog providers keep endpoint and protocol metadata in DSH.
+  // Their editor can replace the key, edit model IDs, or inherit the catalog.
+  const catalogEditApp = Object.assign(Object.create(TuiApp.prototype), {
+    providerPanel: { view: 'list', formDraft: {}, editingProvider: undefined, catalogMode: false },
+    scheduleRender() {},
+    log() {}
+  })
+  TuiApp.prototype.openEditProviderForm.call(catalogEditApp, {
+    id: 'opencode-go',
+    name: 'opencode-go',
+    catalog: true,
+    api: 'openai',
+    hasKey: true,
+    apiKeyEnv: 'OPENCODE_GO_API_KEY',
+    rawProfile: { apiKeyEnv: 'OPENCODE_GO_API_KEY' },
+    models: [{ id: 'm1' }, { id: 'm2' }]
+  })
+  assert.equal(catalogEditApp.providerPanel.catalogMode, true, 'Built-in provider uses catalog-aware editing')
+  assert.equal(catalogEditApp.providerPanel.formField, 4, 'Catalog editing starts on the API Key field')
+  assert.equal(catalogEditApp.providerPanel.formDraft.modelsMode, 'inherit', 'Sparse built-in profile inherits the installed catalog')
+  assert.deepEqual(catalogEditApp.providerPanel.formDraft.models.map((m) => m.id), ['m1', 'm2'])
+  assert.equal(catalogEditApp.providerPanel.catalogKnownComplete, true)
+  assert.deepEqual([...catalogEditApp.providerPanel.catalogKnownIds].sort(), ['m1', 'm2'])
+  const catalogFormText = visibleOf(renderProviderForm(catalogEditApp.providerPanel, 100).join('\n'))
+  assert.match(catalogFormText, /配置内置提供方/)
+  assert.match(catalogFormText, /DSH 内置目录/)
+  assert.match(catalogFormText, /API Key/)
+  assert.doesNotMatch(catalogFormText, /API Protocol/, 'Built-in catalog form must not offer protocol replacement')
+
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, 'K')
+  assert.equal(catalogEditApp.providerPanel.formDraft.apiKey, 'K', 'Typing edits the built-in provider key')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\t')
+  assert.equal(catalogEditApp.providerPanel.formField, 5, 'Tab moves to the Models field')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\r')
+  assert.equal(catalogEditApp.providerPanel.view, 'models', 'Enter on Models opens the model-ID manager')
+  const managerText = visibleOf(renderProviderModels(catalogEditApp.providerPanel, 24, 100).join('\n'))
+  assert.match(managerText, /模型列表管理/)
+  assert.match(managerText, /DSH 内置目录/)
+  assert.match(managerText, /从官方拉取最新列表/)
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\x1b')
+  assert.equal(catalogEditApp.providerPanel.view, 'form', 'Esc returns from model manager to provider form')
+
+  // Manual model IDs: add, reject duplicate, rename and delete.
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\r')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, 'a')
+  assert.deepEqual(catalogEditApp.providerPanel.modelInput, { index: 2, value: '', isNew: true })
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, 'model-new')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\r')
+  assert.deepEqual(catalogEditApp.providerPanel.formDraft.models.map((m) => m.id), ['m1', 'm2', 'model-new'])
+  assert.equal(catalogEditApp.providerPanel.formDraft.modelsMode, 'custom')
+  assert.equal(catalogEditApp.providerPanel.formDraft.modelsDirty, true)
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, 'a')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, 'm1')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\r')
+  assert.match(catalogEditApp.providerPanel.formError, /模型 ID 已存在/)
+  assert.ok(catalogEditApp.providerPanel.modelInput, 'Duplicate ID keeps the input open for correction')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\x1b')
+  catalogEditApp.providerPanel.modelSelected = 0
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\r')
+  assert.equal(catalogEditApp.providerPanel.modelInput?.value, 'm1', 'Editing prefills the selected ID')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\x15')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, 'm1-renamed')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\r')
+  assert.equal(catalogEditApp.providerPanel.formDraft.models[0].id, 'm1-renamed')
+  catalogEditApp.providerPanel.modelSelected = 1
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, 'd')
+  assert.deepEqual(catalogEditApp.providerPanel.formDraft.models.map((m) => m.id), ['m1-renamed', 'model-new'])
+  catalogEditApp.providerPanel.modelSelected = 0
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\x1b[B')
+  assert.equal(catalogEditApp.providerPanel.modelSelected, 1, 'Down-arrow sequence reaches model manager navigation')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\x1b[A')
+  assert.equal(catalogEditApp.providerPanel.modelSelected, 0, 'Up-arrow sequence reaches model manager navigation')
+
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '/')
+  assert.equal(catalogEditApp.providerPanel.modelFilterEditing, true, 'Slash opens the model ID filter')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, 'model')
+  assert.equal(catalogEditApp.providerPanel.modelQuery, 'model')
+  assert.equal(catalogEditApp.providerPanel.modelSelected, 1, 'Filter selects the first matching ID')
+  const filteredManagerText = visibleOf(renderProviderModels(catalogEditApp.providerPanel, 24, 100).join('\n'))
+  assert.match(filteredManagerText, /Filter ❯ model/)
+  const denseModelsText = visibleOf(renderProviderModels({
+    formDraft: { id: 'local-cpa', models: Array.from({ length: 10 }, (_, i) => ({ id: `m-${i}` })), modelsMode: 'custom' },
+    catalogMode: false,
+    modelSelected: 0,
+    modelQuery: '',
+    modelFilterEditing: false
+  }, 8, 80).join('\n'))
+  for (const id of ['m-0', 'm-1', 'm-2', 'm-3', 'm-4']) assert.match(denseModelsText, new RegExp(`${id}(?:\\s|$)`), `capacity 8 must keep multiple model rows visible (${id})`)
+  assert.doesNotMatch(denseModelsText, /m-5(?:\s|$)/, 'older rows stay scrollable below the visible window')
+  const denseDiscoveryText = visibleOf(renderDiscoverModelsModal({
+    formDraft: { id: 'oc' },
+    catalogMode: false,
+    discovering: false,
+    discoveredSource: 'https://example.test/models',
+    discoveredCandidates: Array.from({ length: 10 }, (_, i) => ({ id: `c-${i}` })),
+    pickedCandidates: new Set(['c-0']),
+    candidateSelected: 0,
+    discoverQuery: '',
+    discoverFilterEditing: false
+  }, 8, 100).join('\n'))
+  assert.match(denseDiscoveryText, /\[✓\]/, 'Selected models use a check mark, not an x')
+  assert.doesNotMatch(denseDiscoveryText, /\[x\]/)
+  for (const id of ['c-0', 'c-1', 'c-2', 'c-3', 'c-4']) assert.match(denseDiscoveryText, new RegExp(id), `discovery must keep multiple candidate rows visible (${id})`)
+  assert.doesNotMatch(denseDiscoveryText, /c-5/, 'more candidates remain scrollable')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\r')
+  TuiApp.prototype.handleProviderInput.call(catalogEditApp, '\x1b')
+  assert.equal(catalogEditApp.providerPanel.modelQuery, '', 'Esc clears an active filter')
+  assert.equal(catalogEditApp.providerPanel.view, 'models', 'Clearing a filter stays in the model manager')
+  TuiApp.prototype.handleProviderEscape.call(catalogEditApp, '\x1b[B')
+  assert.equal(catalogEditApp.providerPanel.modelSelected, 1, 'Arrow navigation follows the unfiltered list again')
+
+  TuiApp.prototype.openEditProviderForm.call(catalogEditApp, {
+    id: 'local-cpa',
+    name: 'local-cpa',
+    catalog: false,
+    rawProfile: { apiKeyEnv: 'LOCAL_CPA_API_KEY', baseURL: 'http://127.0.0.1:8317/v1', models: [{ id: 'gemini-3.8-flash' }] },
+    models: [{ id: 'gemini-3.8-flash' }]
+  })
+  assert.equal(catalogEditApp.providerPanel.catalogMode, false, 'Custom endpoints retain full provider editing')
+
+  const classifiedPanelApp = {
+    llmService: {
+      listProviders: () => [{ id: 'local-cpa' }, { id: 'opencode-go' }],
+      listModels: async () => [{ id: 'm1' }],
+      listConfigurableProviders: () => [
+        { provider: 'local-cpa', declared: true, defaultBaseURL: 'http://127.0.0.1:8317/v1' },
+        { provider: 'opencode-go', declared: false, defaultBaseURL: 'https://opencode.ai/inference/go/v1' }
+      ]
+    },
+    ctx: {
+      settings: { describe: () => ({ result: { value: { namespaces: [] } } }) },
+      get: (name) => name === 'credentials' ? { describe: async () => ({ configured: true }) } : undefined
+    },
+    settingsNamespace: () => ({ value: { providers: {} } }),
+    log() {},
+    scheduleRender() {}
+  }
+  await TuiApp.prototype.openProviderPanel.call(classifiedPanelApp)
+  const classified = new Map(classifiedPanelApp.providerPanel.providers.map((p) => [p.id, p]))
+  assert.equal(classified.get('local-cpa')?.catalog, false, 'Directory declared gateways stay custom providers')
+  assert.equal(classified.get('opencode-go')?.catalog, true, 'Installed catalog routes use catalog mode')
+  assert.equal(classified.get('opencode-go')?.catalogBaseURL, 'https://opencode.ai/inference/go/v1')
+
+  let catalogCredential = null
+  let catalogProfileWrites = 0
+  const mockCatalogKeyApp = {
+    providerPanel: {
+      view: 'form',
+      catalogMode: true,
+      editingProvider: { id: 'opencode-go', catalog: true, modelsCount: 2 },
+      originalRawProfile: { apiKeyEnv: 'OPENCODE_GO_API_KEY' },
+      originalDisplayName: 'opencode-go',
+      catalogKnownIds: new Set(['m1', 'm2']),
+      catalogKnownComplete: true,
+      formDraft: {
+        id: 'opencode-go', displayName: 'opencode-go', baseURL: '', api: 'openai-completions', apiKey: 'replacement-test-token',
+        hasStoredKey: true, existingKeyRef: 'OPENCODE_GO_API_KEY', models: [{ id: 'm1' }, { id: 'm2' }], modelsMode: 'inherit', modelsDirty: false
+      },
+      formError: ''
+    },
+    settingsNamespace: () => ({ value: { providers: { 'opencode-go': { apiKeyEnv: 'OPENCODE_GO_API_KEY' } } } }),
+    ctx: {
+      settings: { mutate: async () => { catalogProfileWrites += 1 } },
+      get: (name) => (name === 'credentials' ? { set: async (ref, value) => { catalogCredential = { ref, value } } } : undefined)
+    },
+    message: '',
+    log() {},
+    openProviderPanel: async () => {},
+    scheduleRender() {}
+  }
+  await TuiApp.prototype.saveProviderForm.call(mockCatalogKeyApp)
+  assert.deepEqual(catalogCredential, { ref: 'OPENCODE_GO_API_KEY', value: 'replacement-test-token' })
+  assert.equal(catalogProfileWrites, 0, 'Existing apiKeyEnv must update only the credential, not rewrite provider profile')
+
+  let catalogModelMutation = null
+  let catalogModelCredentialCalls = 0
+  const mockCatalogModelsApp = {
+    ...mockCatalogKeyApp,
+    providerPanel: {
+      ...mockCatalogKeyApp.providerPanel,
+      formDraft: {
+        ...mockCatalogKeyApp.providerPanel.formDraft,
+        apiKey: '',
+        models: [{ id: 'm1', name: 'ignored seed' }, { id: 'm3' }],
+        modelsMode: 'custom',
+        modelsDirty: true
+      },
+      formError: ''
+    },
+    ctx: {
+      settings: { mutate: async (payload) => { catalogModelMutation = payload } },
+      get: (name) => (name === 'credentials' ? { set: async () => { catalogModelCredentialCalls += 1 } } : undefined)
+    }
+  }
+  await TuiApp.prototype.saveProviderForm.call(mockCatalogModelsApp)
+  assert.equal(catalogModelCredentialCalls, 0, 'Model-only updates do not rewrite the credential')
+  assert.deepEqual(catalogModelMutation, {
+    ns: 'llm-pi-ai',
+    ops: [{ op: 'set', path: ['providers', 'opencode-go'], value: { apiKeyEnv: 'OPENCODE_GO_API_KEY', models: [{ id: 'm1' }, { id: 'm3' }] } }]
+  }, 'Catalog provider stores only explicit model IDs and preserves catalog-managed endpoint/protocol')
+
+  let catalogResetMutation = null
+  const mockCatalogResetApp = {
+    ...mockCatalogKeyApp,
+    providerPanel: {
+      ...mockCatalogKeyApp.providerPanel,
+      originalRawProfile: { displayName: 'OpenCode Go', apiKeyEnv: 'OPENCODE_GO_API_KEY', models: [{ id: 'old' }] },
+      originalDisplayName: 'OpenCode Go',
+      formDraft: {
+        ...mockCatalogKeyApp.providerPanel.formDraft,
+        displayName: 'OpenCode Go', apiKey: '', models: [], modelsMode: 'inherit', modelsDirty: true
+      },
+      formError: ''
+    },
+    settingsNamespace: () => ({ value: { providers: { 'opencode-go': { displayName: 'OpenCode Go', apiKeyEnv: 'OPENCODE_GO_API_KEY', models: [{ id: 'old' }] } } } }),
+    ctx: {
+      settings: { mutate: async (payload) => { catalogResetMutation = payload } },
+      get: () => undefined
+    }
+  }
+  await TuiApp.prototype.saveProviderForm.call(mockCatalogResetApp)
+  assert.deepEqual(catalogResetMutation, {
+    ns: 'llm-pi-ai',
+    ops: [{ op: 'set', path: ['providers', 'opencode-go'], value: { displayName: 'OpenCode Go', apiKeyEnv: 'OPENCODE_GO_API_KEY' } }]
+  }, 'Reset-to-catalog removes the explicit models override and preserves other fields')
+
+  const mockCatalogNoModelsApp = {
+    ...mockCatalogModelsApp,
+    providerPanel: {
+      ...mockCatalogModelsApp.providerPanel,
+      formDraft: { ...mockCatalogModelsApp.providerPanel.formDraft, models: [], modelsMode: 'custom', modelsDirty: true },
+      formError: ''
+    }
+  }
+  await TuiApp.prototype.saveProviderForm.call(mockCatalogNoModelsApp)
+  assert.match(mockCatalogNoModelsApp.providerPanel.formError, /至少需要 1 个模型 ID/)
+
+  let bindingMutation = null
+  let bindingProfileWrites = 0
+  let bindingCredential = null
+  const mockCatalogBindApp = {
+    ...mockCatalogKeyApp,
+    providerPanel: {
+      ...mockCatalogKeyApp.providerPanel,
+      editingProvider: { id: 'openai', catalog: true },
+      originalRawProfile: { displayName: 'Team OpenAI' },
+      originalDisplayName: 'Team OpenAI',
+      formDraft: {
+        ...mockCatalogKeyApp.providerPanel.formDraft,
+        id: 'openai', displayName: 'Team OpenAI', apiKey: 'new-openai-test-token', hasStoredKey: false, existingKeyRef: undefined,
+        models: [{ id: 'gpt-5' }], modelsMode: 'inherit', modelsDirty: false
+      },
+      formError: ''
+    },
+    settingsNamespace: () => ({ value: { providers: { openai: { displayName: 'Team OpenAI' } } } }),
+    ctx: {
+      settings: { mutate: async (payload) => { bindingMutation = payload; bindingProfileWrites += 1 } },
+      get: (name) => (name === 'credentials' ? { set: async (ref, value) => { bindingCredential = { ref, value } } } : undefined)
+    }
+  }
+  await TuiApp.prototype.saveProviderForm.call(mockCatalogBindApp)
+  assert.equal(bindingProfileWrites, 1, 'Catalog key binding writes settings once')
+  assert.deepEqual(bindingCredential, { ref: 'OPENAI_API_KEY', value: 'new-openai-test-token' })
+  assert.deepEqual(bindingMutation, {
+    ns: 'llm-pi-ai',
+    ops: [{ op: 'set', path: ['providers', 'openai'], value: { displayName: 'Team OpenAI', apiKeyEnv: 'OPENAI_API_KEY' } }]
+  }, 'Catalog key binding preserves existing profile fields and adds only apiKeyEnv')
 }
 
 // ── CR-054: loadSystemEnv shell rc strictly requires export ───────────────
@@ -5303,7 +5571,7 @@ inertDispose()
   assert.ok(successfullyMutatedProfile, 'Provider successfully mutated')
   assert.equal(successfullyMutatedProfile.displayName, 'Updated Display Name')
   assert.equal(successfullyMutatedProfile.baseURL, 'http://new.url')
-  assert.equal(successfullyMutatedProfile.api, 'anthropic')
+  assert.equal(successfullyMutatedProfile.api, 'anthropic-messages')
   assert.equal(successfullyMutatedProfile.apiKeyEnv, 'EXISTING_KEY_REF')
   assert.deepEqual(successfullyMutatedProfile.customHeaders, { 'X-Custom': 'keep' }, 'customHeaders preserved on successful save')
   assert.deepEqual(successfullyMutatedProfile.retryPolicy, { max: 3 }, 'retryPolicy preserved on successful save')
@@ -6078,6 +6346,147 @@ inertDispose()
   }
   assert.deepEqual(failingApp.providerPanel.discoveredCandidates?.map((m) => m.id), ['probe-1'], 'endpoint probe still runs when official discovery fails')
   assert.ok(logs.some((line) => line.includes('model discovery failed')), 'official discovery failure is reported')
+
+  // Catalog providers query the vendor's live model list instead of re-reading
+  // DSH's bundled catalog. Non-chat entries are excluded; models unknown to the
+  // installed catalog stay visible but are not preselected.
+  const catalogDiscoveryApp = Object.assign(Object.create(TuiApp.prototype), {
+    providerPanel: {
+      view: 'models',
+      catalogMode: true,
+      catalogKnownIds: new Set(['chat-known']),
+      catalogKnownComplete: true,
+      originalRawProfile: { apiKeyEnv: 'OPENCODE_GO_API_KEY' },
+      editingProvider: { id: 'opencode-go', catalog: true },
+      formDraft: { id: 'opencode-go', displayName: 'opencode-go', apiKey: '', existingKeyRef: 'OPENCODE_GO_API_KEY', models: [], modelsMode: 'inherit', modelsDirty: false },
+      discovering: false,
+      discoveredCandidates: [],
+      pickedCandidates: new Set(),
+      candidateSelected: 0,
+      formError: ''
+    },
+    ctx: {
+      get: (name) => name === 'credentials' ? { resolve: async (ref) => ({ value: ref === 'OPENCODE_GO_API_KEY' ? 'stored-test-token' : undefined }) } : undefined
+    },
+    log(kind, text) { logs.push(`${kind}: ${text}`) },
+    scheduleRender() {}
+  })
+  let seenFetch = null
+  globalThis.fetch = async (url, init) => {
+    seenFetch = { url: String(url), authorization: init?.headers?.Authorization }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: [
+          { id: 'chat-known', type: 'chat', name: 'Known Chat', limit: { context: 1000000, output: 128000 } },
+          { id: 'chat-new', type: 'chat', name: 'New Chat', limit: { context: 200000, output: 32000 } },
+          { id: 'embed-1', type: 'embedding' },
+          { id: 'decision-1', type: 'decision' }
+        ]
+      })
+    }
+  }
+  try {
+    await TuiApp.prototype.handleProviderInput.call(catalogDiscoveryApp, 'f')
+    // discoverModels is async and launched without await from the key handler.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+  assert.equal(seenFetch?.url, 'https://opencode.ai/inference/go/v1/models')
+  assert.equal(seenFetch?.authorization, 'Bearer stored-test-token', 'stored credential is resolved for the official request')
+  assert.deepEqual(catalogDiscoveryApp.providerPanel.discoveredCandidates.map((m) => m.id), ['chat-known', 'chat-new'], 'official request filters non-chat models')
+  assert.equal(catalogDiscoveryApp.providerPanel.discoveredCandidates[0].installed, true)
+  assert.equal(catalogDiscoveryApp.providerPanel.discoveredCandidates[1].installed, false)
+  assert.deepEqual([...catalogDiscoveryApp.providerPanel.pickedCandidates], ['chat-known'], 'remote-only models are not preselected for catalog providers')
+  assert.equal(catalogDiscoveryApp.providerPanel.view, 'discover')
+  assert.equal(catalogDiscoveryApp.providerPanel.discoverReturnView, 'models')
+
+  TuiApp.prototype.handleProviderEscape.call(catalogDiscoveryApp, '\x1b[B')
+  assert.equal(catalogDiscoveryApp.providerPanel.candidateSelected, 1)
+  TuiApp.prototype.handleProviderInput.call(catalogDiscoveryApp, ' ')
+  TuiApp.prototype.handleProviderInput.call(catalogDiscoveryApp, '\r')
+  assert.deepEqual(
+    { view: catalogDiscoveryApp.providerPanel.view, ids: catalogDiscoveryApp.providerPanel.formDraft.models.map((m) => m.id), mode: catalogDiscoveryApp.providerPanel.formDraft.modelsMode, dirty: catalogDiscoveryApp.providerPanel.formDraft.modelsDirty },
+    { view: 'models', ids: ['chat-known', 'chat-new'], mode: 'custom', dirty: true },
+    'selected official models import as explicit IDs and return to the model manager'
+  )
+  assert.deepEqual(catalogDiscoveryApp.providerPanel.formDraft.models, [{ id: 'chat-known' }, { id: 'chat-new' }], 'imports store IDs only; metadata stays with DSH defaults')
+
+  // Custom endpoints reuse the remote list as a sync surface: only existing
+  // IDs that still exist remotely start selected. Search narrows navigation
+  // and [A] toggles only the filtered candidates.
+  let customSeen = null
+  const customDiscoveryApp = Object.assign(Object.create(TuiApp.prototype), {
+    providerPanel: {
+      view: 'models',
+      catalogMode: false,
+      originalRawProfile: { apiKeyEnv: 'LOCAL_CPA_API_KEY', baseURL: 'https://127.0.0.1:8317/v1' },
+      editingProvider: { id: 'local-cpa', catalog: false },
+      formDraft: {
+        id: 'local-cpa', baseURL: 'https://127.0.0.1:8317/v1', api: 'openai-completions', apiKey: '',
+        existingKeyRef: 'LOCAL_CPA_API_KEY', models: [{ id: 'model-a' }, { id: 'stale-model' }], modelsMode: 'custom', modelsDirty: false
+      },
+      discovering: false,
+      discoveredCandidates: [],
+      pickedCandidates: new Set(),
+      candidateSelected: 0,
+      discoverQuery: '',
+      discoverFilterEditing: false,
+      formError: ''
+    },
+    ctx: {
+      get: (name) => name === 'credentials'
+        ? { resolve: async (ref) => ({ value: ref === 'LOCAL_CPA_API_KEY' ? 'stored-cpa-key' : undefined }) }
+        : name === 'llm'
+          ? {
+              discoverModels: async (settingsNs, request) => {
+                customSeen = { settingsNs, request }
+                return [
+                  { id: 'model-a', name: 'Model A' },
+                  { id: 'model-b', name: 'Model B' },
+                  { id: 'model-c', name: 'Model C' },
+                  { id: 'wb/model-d', name: 'Model D' }
+                ]
+              }
+            }
+          : undefined
+    },
+    log(kind, text) { logs.push(`${kind}: ${text}`) },
+    scheduleRender() {}
+  })
+  await TuiApp.prototype.discoverModels.call(customDiscoveryApp)
+  assert.equal(customSeen?.settingsNs, 'llm-pi-ai')
+  assert.equal(customSeen?.request?.provider, undefined, 'remote discovery omits provider id so DSH always queries the endpoint')
+  assert.equal(customSeen?.request?.baseURL, 'https://127.0.0.1:8317/v1')
+  assert.equal(customSeen?.request?.api, 'openai-completions', 'TUI protocol aliases are normalized for DSH discovery')
+  assert.equal(customSeen?.request?.apiKey, 'stored-cpa-key', 'stored CPA credential is resolved for discovery')
+  assert.deepEqual(customDiscoveryApp.providerPanel.discoveredCandidates.map((m) => m.id), ['model-a', 'model-b', 'model-c', 'wb/model-d'])
+  assert.deepEqual([...customDiscoveryApp.providerPanel.pickedCandidates], ['model-a'], 'custom refresh keeps only existing IDs still present remotely selected')
+
+  TuiApp.prototype.handleProviderInput.call(customDiscoveryApp, '/')
+  assert.equal(customDiscoveryApp.providerPanel.discoverFilterEditing, true)
+  TuiApp.prototype.handleProviderInput.call(customDiscoveryApp, 'wb/')
+  assert.equal(customDiscoveryApp.providerPanel.discoverQuery, 'wb/')
+  assert.equal(customDiscoveryApp.providerPanel.candidateSelected, 3, 'filter selects the first matching remote candidate')
+  const filteredDiscoveryText = visibleOf(renderDiscoverModelsModal(customDiscoveryApp.providerPanel, 24, 100).join('\n'))
+  assert.match(filteredDiscoveryText, /Filter ❯ wb\//)
+  TuiApp.prototype.handleProviderInput.call(customDiscoveryApp, '\r')
+  TuiApp.prototype.handleProviderInput.call(customDiscoveryApp, ' ')
+  assert.deepEqual([...customDiscoveryApp.providerPanel.pickedCandidates].sort(), ['model-a', 'wb/model-d'], 'Space toggles the filtered candidate')
+  TuiApp.prototype.handleProviderInput.call(customDiscoveryApp, 'a')
+  assert.deepEqual([...customDiscoveryApp.providerPanel.pickedCandidates], ['model-a'], 'A toggles only filtered candidates')
+  TuiApp.prototype.handleProviderInput.call(customDiscoveryApp, 'a')
+  assert.deepEqual([...customDiscoveryApp.providerPanel.pickedCandidates].sort(), ['model-a', 'wb/model-d'])
+  TuiApp.prototype.handleProviderInput.call(customDiscoveryApp, '\x1b')
+  assert.equal(customDiscoveryApp.providerPanel.discoverQuery, '', 'Esc clears the discovery filter first')
+  assert.equal(customDiscoveryApp.providerPanel.view, 'discover')
+  assert.equal(customDiscoveryApp.providerPanel.candidateSelected, 0)
+  TuiApp.prototype.handleProviderInput.call(customDiscoveryApp, '\r')
+  assert.equal(customDiscoveryApp.providerPanel.view, 'models', 'import returns to the view that launched discovery')
+  assert.deepEqual(customDiscoveryApp.providerPanel.formDraft.models, [{ id: 'model-a' }, { id: 'wb/model-d' }])
+  assert.equal(customDiscoveryApp.providerPanel.formDraft.modelsDirty, true)
 }
 
 // ── CR-091..CR-106:全量审查后续修复回归 ─────────────────────────────────

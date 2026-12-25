@@ -417,22 +417,121 @@ import {
   renderProviderList,
   renderAddPresetPicker,
   renderProviderForm,
+  renderProviderModels,
   renderDiscoverModelsModal,
   renderDeleteConfirmModal,
   renderExitConfirm,
   renderExportConfirm
 } from './panels/index.js'
 
+const PROVIDER_PROTOCOLS = [
+  'openai-completions',
+  'openai-responses',
+  'anthropic-messages',
+  'google-generative-ai'
+]
+const PROVIDER_PROTOCOL_ALIASES = {
+  openai: 'openai-completions',
+  anthropic: 'anthropic-messages',
+  google: 'google-generative-ai'
+}
+// Built-in multi-protocol providers have no single defaultBaseURL in DSH.
+// These are their public model-list endpoints, used only for manual refresh.
+const OFFICIAL_MODEL_LIST_OVERRIDES = {
+  'opencode-go': { baseURL: 'https://opencode.ai/inference/go/v1', api: 'openai-completions' }
+}
+
+function normalizeProviderProtocol(value) {
+  const raw = String(value ?? '').trim()
+  if (!raw) return PROVIDER_PROTOCOLS[0]
+  return PROVIDER_PROTOCOL_ALIASES[raw] ?? raw
+}
+
+function providerFormFieldOrder(panel) {
+  return panel?.catalogMode ? [1, 4, 5] : [0, 1, 2, 3, 4, 5]
+}
+
+function filteredProviderModelEntries(providerPanel) {
+  const models = Array.isArray(providerPanel?.formDraft?.models) ? providerPanel.formDraft.models : []
+  const query = String(providerPanel?.modelQuery ?? '').trim().toLowerCase()
+  return models
+    .map((model, index) => ({ model, index, id: String(model?.id ?? model?.name ?? '') }))
+    .filter((entry) => !query || entry.id.toLowerCase().includes(query))
+}
+
+function filteredDiscoveryEntries(providerPanel) {
+  const candidates = Array.isArray(providerPanel?.discoveredCandidates) ? providerPanel.discoveredCandidates : []
+  const query = String(providerPanel?.discoverQuery ?? '').trim().toLowerCase()
+  return candidates
+    .map((candidate, index) => ({ candidate, index, id: String(candidate?.id ?? '') }))
+    .filter((entry) => !query
+      || entry.id.toLowerCase().includes(query)
+      || String(entry.candidate?.name ?? '').toLowerCase().includes(query))
+}
+
+function selectFirstModelMatch(providerPanel) {
+  const first = filteredProviderModelEntries(providerPanel)[0]
+  if (first) providerPanel.modelSelected = first.index
+}
+
+function selectFirstDiscoveryMatch(providerPanel) {
+  const first = filteredDiscoveryEntries(providerPanel)[0]
+  providerPanel.candidateSelected = first ? first.index : 0
+}
+
+function positiveInt(value) {
+  return Number.isInteger(value) && value > 0 ? value : undefined
+}
+
+function normalizeRemoteModelEntry(item) {
+  if (!item || typeof item !== 'object') return undefined
+  const kind = typeof item.type === 'string' ? item.type.trim().toLowerCase() : ''
+  if (kind && kind !== 'chat') return undefined
+  const rawId = [item.id, item.model, item.name].find((v) => typeof v === 'string' && v.trim())
+  if (!rawId) return undefined
+  const id = rawId.trim()
+  const limit = item.limit && typeof item.limit === 'object' ? item.limit : undefined
+  const top = item.top_provider && typeof item.top_provider === 'object' ? item.top_provider : undefined
+  const name = [item.name, item.display_name, item.displayName].find((v) => typeof v === 'string' && v.trim())
+  const contextWindow = [item.contextWindow, item.context_window, item.context_length, item.max_input_tokens, limit?.context, limit?.input].map(positiveInt).find(Boolean)
+  const maxTokens = [item.maxTokens, item.max_tokens, item.max_output_tokens, item.max_completion_tokens, limit?.output, limit?.max_output_tokens, top?.max_completion_tokens].map(positiveInt).find(Boolean)
+  return {
+    id,
+    ...(name && name.trim() !== id ? { name: name.trim() } : {}),
+    ...(contextWindow ? { contextWindow } : {}),
+    ...(maxTokens ? { maxTokens } : {})
+  }
+}
+
+function parseRemoteModelListing(body) {
+  const list = Array.isArray(body)
+    ? body
+    : Array.isArray(body?.data)
+      ? body.data
+      : Array.isArray(body?.models)
+        ? body.models
+        : []
+  const seen = new Set()
+  const models = []
+  for (const item of list) {
+    const entry = normalizeRemoteModelEntry(item)
+    if (!entry || seen.has(entry.id)) continue
+    seen.add(entry.id)
+    models.push(entry)
+  }
+  return models
+}
+
 const PRESET_PROVIDERS = [
-  { id: 'openai', name: 'OpenAI (Official)', baseURL: 'https://api.openai.com/v1', api: 'openai', description: 'GPT-4o, GPT-4.1, o1, o3-mini' },
-  { id: 'anthropic', name: 'Anthropic (Claude)', baseURL: 'https://api.anthropic.com', api: 'anthropic', description: 'Claude 3.5 Sonnet, Claude 3.7 Sonnet' },
-  { id: 'moonshot', name: 'Moonshot AI (Kimi)', baseURL: 'https://api.moonshot.cn/v1', api: 'openai', description: 'Kimi Chat, Moonshot-v1' },
-  { id: 'minimax-cn', name: 'MiniMax (国内端点)', baseURL: 'https://api.minimax.chat/v1', api: 'openai', description: 'MiniMax-abab6.5, abab7' },
-  { id: 'siliconflow', name: 'SiliconFlow (硅基流动)', baseURL: 'https://api.siliconflow.cn/v1', api: 'openai', description: 'DeepSeek-V3, R1, Qwen2.5' },
-  { id: 'openrouter', name: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1', api: 'openai', description: 'Multi-provider unified gateway' },
-  { id: 'together', name: 'Together AI', baseURL: 'https://api.together.xyz/v1', api: 'openai', description: 'Llama 3, Qwen, DeepSeek' },
-  { id: 'groq', name: 'Groq Cloud', baseURL: 'https://api.groq.com/openai/v1', api: 'openai', description: 'Ultra-fast LPU inference' },
-  { id: 'ollama', name: 'Ollama (Local Server)', baseURL: 'http://localhost:11434/v1', api: 'openai', description: 'Local LLM server (Zero Key needed)' }
+  { id: 'openai', name: 'OpenAI (Official)', baseURL: 'https://api.openai.com/v1', api: 'openai-completions', description: 'GPT-4o, GPT-4.1, o1, o3-mini' },
+  { id: 'anthropic', name: 'Anthropic (Claude)', baseURL: 'https://api.anthropic.com', api: 'anthropic-messages', description: 'Claude 3.5 Sonnet, Claude 3.7 Sonnet' },
+  { id: 'moonshot', name: 'Moonshot AI (Kimi)', baseURL: 'https://api.moonshot.cn/v1', api: 'openai-completions', description: 'Kimi Chat, Moonshot-v1' },
+  { id: 'minimax-cn', name: 'MiniMax (国内端点)', baseURL: 'https://api.minimax.chat/v1', api: 'openai-completions', description: 'MiniMax-abab6.5, abab7' },
+  { id: 'siliconflow', name: 'SiliconFlow (硅基流动)', baseURL: 'https://api.siliconflow.cn/v1', api: 'openai-completions', description: 'DeepSeek-V3, R1, Qwen2.5' },
+  { id: 'openrouter', name: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1', api: 'openai-completions', description: 'Multi-provider unified gateway' },
+  { id: 'together', name: 'Together AI', baseURL: 'https://api.together.xyz/v1', api: 'openai-completions', description: 'Llama 3, Qwen, DeepSeek' },
+  { id: 'groq', name: 'Groq Cloud', baseURL: 'https://api.groq.com/openai/v1', api: 'openai-completions', description: 'Ultra-fast LPU inference' },
+  { id: 'ollama', name: 'Ollama (Local Server)', baseURL: 'http://localhost:11434/v1', api: 'openai-completions', description: 'Local LLM server (Zero Key needed)' }
 ]
 
 // ── the app ──────────────────────────────────────────────────────────────
@@ -4527,6 +4626,15 @@ export class TuiApp {
           }
         }
       } catch {}
+      let directoryById = new Map()
+      try {
+        const directory = typeof llm?.listConfigurableProviders === 'function'
+          ? llm.listConfigurableProviders()
+          : []
+        for (const entry of directory ?? []) {
+          if (entry?.provider) directoryById.set(entry.provider, entry)
+        }
+      } catch {}
 
       for (const p of providersList) {
         let models = []
@@ -4536,19 +4644,37 @@ export class TuiApp {
           models = []
         }
         const customEntry = customProvidersMap[p.id]
-        const hasKey = Boolean(
-          customEntry?.apiKeyEnv
-            ? await hasCredential(customEntry.apiKeyEnv)
-            : (p.configured !== false && (p.id.includes('deepseek') || !!p.hasKey))
-        )
+        const directoryEntry = directoryById.get(p.id)
+        // DSH's directory marks hand-declared gateways (`declared: true`);
+        // installed catalog routes keep catalog-managed endpoint and protocol.
+        const catalogBacked = directoryEntry
+          ? directoryEntry.declared !== true
+          : !(customEntry?.baseURL || (Array.isArray(customEntry?.models) && customEntry.models.length > 0))
+        const nativeKeyEnvs = directoryEntry?.nativeAuth?.env ?? []
+        let hasKey
+        if (customEntry?.apiKeyEnv) {
+          hasKey = await hasCredential(customEntry.apiKeyEnv)
+        } else {
+          let nativeAvailable = false
+          for (const ref of nativeKeyEnvs) {
+            if (ref && await hasCredential(ref)) {
+              nativeAvailable = true
+              break
+            }
+          }
+          hasKey = Boolean(p.configured !== false && (p.id.includes('deepseek') || !!p.hasKey || nativeAvailable))
+        }
         resultProviders.push({
           id: p.id,
           name: p.name || customEntry?.displayName || p.id,
-          custom: !!p.custom || !!p.declared || !!customEntry,
+          catalog: catalogBacked,
+          catalogBaseURL: directoryEntry?.defaultBaseURL || '',
+          nativeKeyEnvs: [...nativeKeyEnvs],
+          custom: !!p.custom || !!p.declared || !!customEntry || !catalogBacked,
           configured: p.configured !== false,
           hasKey,
           apiKeyEnv: customEntry?.apiKeyEnv,
-          api: p.api || customEntry?.api || (p.id.includes('deepseek') ? 'deepseek' : 'openai'),
+          api: normalizeProviderProtocol(p.api || customEntry?.api || (p.id.includes('deepseek') ? 'deepseek' : 'openai-completions')),
           baseURL: p.baseURL || customEntry?.baseURL || '',
           rawProfile: customEntry ? JSON.parse(JSON.stringify(customEntry)) : undefined,
           modelsCount: models.length || (customEntry?.models?.length ?? 0),
@@ -4562,11 +4688,12 @@ export class TuiApp {
           resultProviders.push({
             id: routeId,
             name: prof.displayName || routeId,
+            catalog: false,
             custom: true,
             configured: true,
             hasKey: prof.apiKeyEnv ? await hasCredential(prof.apiKeyEnv) : false,
             apiKeyEnv: prof.apiKeyEnv,
-            api: prof.api || 'openai',
+            api: normalizeProviderProtocol(prof.api || 'openai-completions'),
             baseURL: prof.baseURL || '',
             rawProfile: JSON.parse(JSON.stringify(prof)),
             modelsCount: mList.length,
@@ -4597,16 +4724,31 @@ export class TuiApp {
         selected: 0,
         presetCandidates,
         editingProvider: undefined,
+        catalogMode: false,
         originalRawProfile: undefined,
-        formDraft: { id: '', displayName: '', baseURL: '', api: 'openai', apiKey: '', models: [] },
+        originalDisplayName: '',
+        formDraft: { id: '', displayName: '', baseURL: '', api: PROVIDER_PROTOCOLS[0], apiKey: '', models: [], modelsMode: 'custom', modelsDirty: false },
         formField: 0,
         formError: '',
+        modelSelected: 0,
+        modelInput: undefined,
+        modelQuery: '',
+        modelFilterEditing: false,
+        catalogBaseURL: '',
+        catalogNativeKeyEnvs: [],
+        catalogKnownIds: new Set(),
+        catalogKnownComplete: false,
+        discoverReturnView: 'form',
+        discoverQuery: '',
+        discoverFilterEditing: false,
+        discoveredSource: '',
+        discoverError: '',
         discovering: false,
         discoveredCandidates: [],
         candidateSelected: 0,
         pickedCandidates: new Set(),
         deleteTarget: undefined,
-        protocols: ['openai', 'anthropic', 'google']
+        protocols: [...PROVIDER_PROTOCOLS]
       }
       this.scheduleRender()
     } catch (error) {
@@ -4617,40 +4759,197 @@ export class TuiApp {
 
   openCustomProviderForm() {
     if (!this.providerPanel) return
-    this.providerPanel.view = 'form'
-    this.providerPanel.editingProvider = undefined
-    this.providerPanel.originalRawProfile = undefined
-    this.providerPanel.formDraft = {
+    const panel = this.providerPanel
+    panel.view = 'form'
+    panel.editingProvider = undefined
+    panel.catalogMode = false
+    panel.originalRawProfile = undefined
+    panel.originalDisplayName = ''
+    panel.catalogBaseURL = ''
+    panel.catalogNativeKeyEnvs = []
+    panel.catalogKnownIds = new Set()
+    panel.catalogKnownComplete = false
+    panel.formDraft = {
       id: '',
       displayName: '',
       baseURL: '',
-      api: 'openai',
+      api: PROVIDER_PROTOCOLS[0],
       apiKey: '',
       hasStoredKey: false,
-      models: []
+      models: [],
+      modelsMode: 'custom',
+      modelsDirty: false
     }
-    this.providerPanel.formField = 0
-    this.providerPanel.formError = ''
+    panel.formField = 0
+    panel.modelSelected = 0
+    panel.modelInput = undefined
+    panel.formError = ''
     this.scheduleRender()
   }
 
   openEditProviderForm(target) {
     if (!this.providerPanel) return
-    this.providerPanel.view = 'form'
-    this.providerPanel.editingProvider = target
-    this.providerPanel.originalRawProfile = target.rawProfile ? JSON.parse(JSON.stringify(target.rawProfile)) : undefined
-    this.providerPanel.formDraft = {
-      id: target.id,
-      displayName: target.name || target.id,
-      baseURL: target.baseURL || '',
-      api: target.api || 'openai',
-      apiKey: '',
-      hasStoredKey: Boolean(target.hasKey || target.apiKeyEnv),
-      existingKeyRef: target.apiKeyEnv,
-      models: Array.isArray(target.models) && target.models.length > 0 ? [...target.models] : [{ id: `${target.id}-default` }]
+    const panel = this.providerPanel
+    const catalogMode = Boolean(target.catalog)
+    const rawProfile = target.rawProfile ? JSON.parse(JSON.stringify(target.rawProfile)) : undefined
+    const hasExplicitModels = catalogMode && Array.isArray(rawProfile?.models) && rawProfile.models.length > 0
+    const targetModels = Array.isArray(target.models) ? target.models : []
+    let models = []
+    if (hasExplicitModels) {
+      models = rawProfile.models.map((m) => typeof m === 'string' ? { id: m } : JSON.parse(JSON.stringify(m)))
+    } else if (catalogMode) {
+      models = targetModels
+        .map((m) => {
+          const id = m.id || m.name
+          return id ? { id, ...(m.name && m.name !== id ? { name: m.name } : {}) } : undefined
+        })
+        .filter(Boolean)
+    } else if (Array.isArray(rawProfile?.models)) {
+      // A custom route's stored list is authoritative even when no credential
+      // currently resolves (listModels then returns an empty advisory list).
+      models = rawProfile.models.map((m) => typeof m === 'string' ? { id: m } : JSON.parse(JSON.stringify(m))).filter((m) => m?.id)
+    } else {
+      models = targetModels.map((m) => JSON.parse(JSON.stringify(m))).filter((m) => m?.id || m?.name)
     }
-    this.providerPanel.formField = 0
-    this.providerPanel.formError = ''
+    const knownIds = new Set(targetModels.map((m) => m.id || m.name).filter(Boolean))
+    panel.view = 'form'
+    panel.editingProvider = target
+    panel.catalogMode = catalogMode
+    panel.originalRawProfile = rawProfile
+    panel.originalDisplayName = target.name || rawProfile?.displayName || target.id
+    panel.catalogBaseURL = target.catalogBaseURL || ''
+    panel.catalogNativeKeyEnvs = Array.isArray(target.nativeKeyEnvs) ? [...target.nativeKeyEnvs] : []
+    panel.catalogKnownIds = knownIds
+    panel.catalogKnownComplete = catalogMode && !hasExplicitModels && knownIds.size > 0
+    panel.formDraft = {
+      id: target.id,
+      displayName: target.name || rawProfile?.displayName || target.id,
+      baseURL: target.baseURL || rawProfile?.baseURL || '',
+      api: normalizeProviderProtocol(target.api || rawProfile?.api || PROVIDER_PROTOCOLS[0]),
+      apiKey: '',
+      hasStoredKey: Boolean(target.hasKey || target.apiKeyEnv || rawProfile?.apiKeyEnv),
+      existingKeyRef: target.apiKeyEnv || rawProfile?.apiKeyEnv,
+      models,
+      modelsMode: catalogMode ? (hasExplicitModels ? 'custom' : 'inherit') : 'custom',
+      modelsDirty: false
+    }
+    panel.formField = catalogMode ? 4 : 0
+    panel.modelSelected = 0
+    panel.modelInput = undefined
+    panel.formError = ''
+    this.scheduleRender()
+  }
+
+  openProviderModels(add = false) {
+    const panel = this.providerPanel
+    if (!panel) return
+    const models = panel.formDraft?.models ?? []
+    panel.view = 'models'
+    panel.modelInput = add ? { index: models.length, value: '', isNew: true } : undefined
+    panel.modelQuery = ''
+    panel.modelFilterEditing = false
+    panel.modelSelected = add
+      ? models.length
+      : Math.min(Math.max(0, panel.modelSelected ?? 0), Math.max(0, models.length - 1))
+    panel.formError = ''
+    this.scheduleRender()
+  }
+
+  editSelectedProviderModel() {
+    const panel = this.providerPanel
+    if (!panel) return
+    const models = panel.formDraft?.models ?? []
+    if (models.length === 0) return this.openProviderModels(true)
+    const visible = filteredProviderModelEntries(panel)
+    if (visible.length === 0) {
+      panel.formError = '当前筛选没有匹配的模型 ID'
+      this.scheduleRender()
+      return
+    }
+    const current = visible.find((entry) => entry.index === panel.modelSelected) ?? visible[0]
+    panel.modelSelected = current.index
+    panel.modelInput = { index: current.index, value: String(current.model?.id ?? ''), isNew: false }
+    panel.formError = ''
+    this.scheduleRender()
+  }
+
+  commitProviderModelInput() {
+    const panel = this.providerPanel
+    const draft = panel?.formDraft
+    const input = panel?.modelInput
+    if (!draft || !input) return false
+    const id = String(input.value ?? '').trim()
+    if (!id) {
+      panel.formError = '模型 ID 不能为空'
+      this.scheduleRender()
+      return false
+    }
+    if (/\s/.test(id)) {
+      panel.formError = '模型 ID 不能包含空白字符'
+      this.scheduleRender()
+      return false
+    }
+    const models = Array.isArray(draft.models) ? draft.models : []
+    const index = input.isNew ? models.length : input.index
+    if (models.some((model, i) => i !== index && String(model?.id ?? '') === id)) {
+      panel.formError = `模型 ID 已存在: ${id}`
+      this.scheduleRender()
+      return false
+    }
+    if (input.isNew) {
+      models.push({ id })
+    } else if (models[index]) {
+      if (String(models[index].id ?? '') !== id) models[index] = { id }
+    } else {
+      panel.formError = '模型条目不存在，请取消后重试'
+      this.scheduleRender()
+      return false
+    }
+    draft.models = models
+    draft.modelsMode = 'custom'
+    draft.modelsDirty = true
+    panel.modelSelected = Math.min(index, models.length - 1)
+    panel.modelInput = undefined
+    panel.modelQuery = ''
+    panel.modelFilterEditing = false
+    panel.formError = ''
+    this.scheduleRender()
+    return true
+  }
+
+  deleteSelectedProviderModel() {
+    const panel = this.providerPanel
+    const draft = panel?.formDraft
+    const models = draft?.models
+    if (!Array.isArray(models) || models.length === 0) return
+    const visible = filteredProviderModelEntries(panel)
+    if (visible.length === 0) {
+      panel.formError = '当前筛选没有匹配的模型 ID'
+      this.scheduleRender()
+      return
+    }
+    const current = visible.find((entry) => entry.index === panel.modelSelected) ?? visible[0]
+    const index = current.index
+    models.splice(index, 1)
+    draft.modelsMode = 'custom'
+    draft.modelsDirty = true
+    panel.modelSelected = Math.min(index, Math.max(0, models.length - 1))
+    panel.modelInput = undefined
+    panel.formError = ''
+    this.scheduleRender()
+  }
+
+  resetCatalogProviderModels() {
+    const panel = this.providerPanel
+    if (!panel?.catalogMode) return
+    panel.formDraft.models = []
+    panel.formDraft.modelsMode = 'inherit'
+    panel.formDraft.modelsDirty = true
+    panel.modelSelected = 0
+    panel.modelInput = undefined
+    panel.modelQuery = ''
+    panel.modelFilterEditing = false
+    panel.formError = ''
     this.scheduleRender()
   }
 
@@ -4663,6 +4962,127 @@ export class TuiApp {
     this.scheduleRender()
   }
 
+  async saveCatalogProvider(id, newKeyVal, defaultKeyRef) {
+    const panel = this.providerPanel
+    const draft = panel.formDraft
+    const credService = this.ctx.get('credentials')
+    if (newKeyVal && !credService?.set) {
+      panel.formError = '凭据服务 (credentials) 不可用，无法持久保存 API Key'
+      this.message = ''
+      this.scheduleRender()
+      return
+    }
+
+    let previousProfile = undefined
+    try {
+      const piAiNs = typeof this.settingsNamespace === 'function' ? this.settingsNamespace('llm-pi-ai') : undefined
+      if (piAiNs?.value?.providers?.[id]) {
+        previousProfile = JSON.parse(JSON.stringify(piAiNs.value.providers[id]))
+      }
+    } catch {}
+    if (!previousProfile && panel.originalRawProfile) {
+      previousProfile = JSON.parse(JSON.stringify(panel.originalRawProfile))
+    }
+    if (!previousProfile && draft.existingKeyRef) {
+      panel.formError = '无法读取原始 Provider 配置，已中止保存以防止丢失配置'
+      this.message = ''
+      this.scheduleRender()
+      return
+    }
+
+    const baseProfile = previousProfile ? JSON.parse(JSON.stringify(previousProfile)) : {}
+    const profile = { ...baseProfile }
+    const keyRef = draft.existingKeyRef || baseProfile.apiKeyEnv || defaultKeyRef
+    let settingsChanged = false
+
+    const nextDisplayName = String(draft.displayName ?? '').trim()
+    if (nextDisplayName !== (panel.originalDisplayName ?? '').trim()) {
+      if (nextDisplayName) profile.displayName = nextDisplayName
+      else delete profile.displayName
+      settingsChanged = true
+    }
+    if (newKeyVal && profile.apiKeyEnv !== keyRef) {
+      profile.apiKeyEnv = keyRef
+      settingsChanged = true
+    }
+
+    if (draft.modelsDirty) {
+      if (draft.modelsMode === 'inherit') {
+        if ('models' in profile) {
+          delete profile.models
+          settingsChanged = true
+        }
+      } else {
+        const rows = []
+        const seen = new Set()
+        for (const entry of draft.models ?? []) {
+          const mid = String(typeof entry === 'string' ? entry : entry?.id ?? '').trim()
+          if (!mid) {
+            panel.formError = '模型 ID 不能为空'
+            this.message = ''
+            this.scheduleRender()
+            return
+          }
+          if (/\s/.test(mid)) {
+            panel.formError = '模型 ID 不能包含空白字符'
+            this.message = ''
+            this.scheduleRender()
+            return
+          }
+          if (seen.has(mid)) {
+            panel.formError = `模型 ID 重复: ${mid}`
+            this.message = ''
+            this.scheduleRender()
+            return
+          }
+          seen.add(mid)
+          rows.push(mid)
+        }
+        if (rows.length === 0) {
+          panel.formError = '显式模型列表至少需要 1 个模型 ID'
+          this.message = ''
+          this.scheduleRender()
+          return
+        }
+        const previousModels = new Map((baseProfile.models || []).map((m) => [m.id, m]))
+        const merged = rows.map((mid) => {
+          const existing = previousModels.get(mid)
+          return existing ? JSON.parse(JSON.stringify(existing)) : { id: mid }
+        })
+        if (JSON.stringify(baseProfile.models ?? []) !== JSON.stringify(merged)) {
+          profile.models = merged
+          settingsChanged = true
+        }
+      }
+    }
+
+    if (settingsChanged && !this.ctx.settings?.mutate) {
+      panel.formError = '设置服务不可用，无法保存 Provider 配置'
+      this.message = ''
+      this.scheduleRender()
+      return
+    }
+    if (settingsChanged) {
+      await TuiApp.prototype.mutateSettings.call(this, 'llm-pi-ai', [{ op: 'set', path: ['providers', id], value: profile }])
+    }
+    if (newKeyVal) {
+      try {
+        await credService.set(keyRef, newKeyVal)
+      } catch (credErr) {
+        if (settingsChanged) {
+          const rollbackOp = previousProfile
+            ? { op: 'set', path: ['providers', id], value: previousProfile }
+            : { op: 'unset', path: ['providers', id] }
+          await TuiApp.prototype.mutateSettings.call(this, 'llm-pi-ai', [rollbackOp]).catch(() => {})
+        }
+        throw credErr
+      }
+    }
+
+    this.log('ok', `provider "${id}" updated · catalog defaults preserved where not overridden`, '/provider')
+    await this.openProviderPanel()
+  }
+
   async saveProviderForm() {
     const draft = this.providerPanel?.formDraft
     if (!draft) return
@@ -4672,17 +5092,20 @@ export class TuiApp {
       this.scheduleRender()
       return
     }
+    const catalogMode = Boolean(this.providerPanel?.catalogMode)
     const baseURL = (draft.baseURL || '').trim()
-    if (!baseURL) {
-      this.providerPanel.formError = 'Base URL 不能为空 (如: http://localhost:11434/v1)'
-      this.scheduleRender()
-      return
-    }
     const models = draft.models || []
-    if (models.length === 0) {
-      this.providerPanel.formError = '至少需要配置 1 个可用模型 (按 [F] 探测端点或 [+] 手动添加)'
-      this.scheduleRender()
-      return
+    if (!catalogMode) {
+      if (!baseURL) {
+        this.providerPanel.formError = 'Base URL 不能为空 (如: http://localhost:11434/v1)'
+        this.scheduleRender()
+        return
+      }
+      if (models.length === 0) {
+        this.providerPanel.formError = '至少需要配置 1 个模型 ID (在 Models 中手动添加，或按 [F] 从官方拉取)'
+        this.scheduleRender()
+        return
+      }
     }
 
     this.message = `saving provider ${id}…`
@@ -4691,6 +5114,10 @@ export class TuiApp {
     try {
       const defaultKeyRef = `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
       const newKeyVal = draft.apiKey?.trim()
+      if (catalogMode) {
+        await TuiApp.prototype.saveCatalogProvider.call(this, id, newKeyVal, defaultKeyRef)
+        return
+      }
       const isNewKey = Boolean(newKeyVal)
       const existingKeyRef = draft.existingKeyRef || (draft.hasStoredKey ? defaultKeyRef : undefined)
       const finalKeyRef = isNewKey ? defaultKeyRef : existingKeyRef
@@ -4747,7 +5174,7 @@ export class TuiApp {
       const profile = {
         ...baseProfile,
         baseURL,
-        api: draft.api || baseProfile.api || 'openai',
+        api: normalizeProviderProtocol(draft.api || baseProfile.api || PROVIDER_PROTOCOLS[0]),
         models: mergedModels
       }
 
@@ -4814,76 +5241,188 @@ export class TuiApp {
     }
   }
 
-  async discoverModels() {
-    const draft = this.providerPanel?.formDraft
-    if (!draft) return
-    const baseURL = (draft.baseURL || '').trim()
+  async resolveCredentialValue(ref) {
+    if (!ref) return undefined
+    try {
+      const resolved = await this.ctx?.get?.('credentials')?.resolve?.(ref)
+      if (typeof resolved === 'string') return resolved || undefined
+      if (typeof resolved?.value === 'string' && resolved.value) return resolved.value
+    } catch {}
+    return undefined
+  }
+
+  async fetchCatalogOfficialModels(panel, draft) {
+    const id = draft.id
+    const raw = panel.originalRawProfile || {}
+    const typedKey = draft.apiKey?.trim()
+    const defaultKeyRef = `${String(id).toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
+    let apiKey = typedKey
+    if (!apiKey) {
+      const refs = [...new Set([
+        draft.existingKeyRef,
+        raw.apiKeyEnv,
+        ...(Array.isArray(panel.catalogNativeKeyEnvs) ? panel.catalogNativeKeyEnvs : []),
+        defaultKeyRef
+      ].filter(Boolean))]
+      for (const ref of refs) {
+        apiKey = await TuiApp.prototype.resolveCredentialValue.call(this, ref)
+        if (apiKey) break
+      }
+    }
+    const override = OFFICIAL_MODEL_LIST_OVERRIDES[id]
+    if (override) {
+      const url = `${override.baseURL.replace(/\/+$/, '')}/models`
+      const res = await fetch(url, {
+        headers: {
+          Accept: 'application/json',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
+        },
+        signal: AbortSignal.timeout(8000)
+      })
+      if (!res.ok) {
+        throw new Error(`${url} answered ${res.status}${res.status === 401 || res.status === 403 ? '; check the API key' : ''}`)
+      }
+      const models = parseRemoteModelListing(await res.json())
+      if (models.length === 0) throw new Error(`${url} returned no usable chat models`)
+      return { models, source: url }
+    }
+
+    const baseURL = (draft.baseURL || raw.baseURL || panel.editingProvider?.catalogBaseURL || '').trim()
     if (!baseURL) {
-      this.providerPanel.formError = '请先填写 Base URL 再探测模型'
+      throw new Error(`provider "${id}" has no public model-list endpoint; use manual model IDs`)
+    }
+    const llm = this.llmService
+    const protocols = raw.api
+      ? [normalizeProviderProtocol(raw.api)]
+      : ['openai-completions', 'anthropic-messages', 'google-generative-ai']
+    let lastError
+    for (const api of protocols) {
+      if (!llm?.discoverModels) break
+      try {
+        const discovered = await llm.discoverModels('llm-pi-ai', {
+          baseURL,
+          api,
+          ...(apiKey ? { apiKey } : {})
+        })
+        const models = parseRemoteModelListing(discovered)
+        if (models.length > 0) return { models, source: `${baseURL} · ${api}` }
+        lastError = new Error(`${baseURL} returned no chat models for ${api}`)
+      } catch (error) {
+        lastError = error
+      }
+    }
+    if (lastError) throw lastError
+    throw new Error(`provider "${id}" has no remote model discovery path; use manual model IDs`)
+  }
+
+  async discoverModels() {
+    const panel = this.providerPanel
+    const draft = panel?.formDraft
+    if (!draft) return
+    const catalogMode = Boolean(panel.catalogMode)
+    const baseURL = (draft.baseURL || '').trim()
+    if (!catalogMode && !baseURL) {
+      panel.formError = '请先填写 Base URL 再探测模型'
       this.scheduleRender()
       return
     }
 
-    this.providerPanel.discovering = true
-    this.providerPanel.view = 'discover'
+    panel.discoverReturnView = panel.view || 'form'
+    panel.discoverError = ''
+    panel.discoveredSource = ''
+    panel.discovering = true
+    panel.view = 'discover'
     this.scheduleRender()
 
     let models = []
-    const llm = this.llmService
-    if (llm?.discoverModels) {
+    let source = ''
+    let errorText = ''
+    if (catalogMode) {
       try {
-        // Official discovery takes positional arguments and returns the model
-        // array directly; a failure here must not skip the endpoint probe below.
-        const discovered = await llm.discoverModels('llm-pi-ai', {
-          provider: draft.id || undefined,
-          baseURL,
-          api: draft.api || 'openai',
-          apiKey: draft.apiKey?.trim() || undefined
-        })
-        if (Array.isArray(discovered)) {
-          models = discovered.filter((m) => m && typeof m.id === 'string' && m.id.trim())
-        }
-      } catch (err) {
-        this.log('error', `model discovery failed: ${err instanceof Error ? err.message : String(err)}`, '/provider')
+        const fetched = await TuiApp.prototype.fetchCatalogOfficialModels.call(this, panel, draft)
+        models = fetched.models
+        source = fetched.source
+      } catch (error) {
+        errorText = error instanceof Error ? error.message : String(error)
+        this.log('error', `model discovery failed: ${errorText}`, '/provider')
       }
-    }
+    } else {
+      const api = normalizeProviderProtocol(draft.api)
+      const defaultKeyRef = `${String(draft.id || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
+      const keyRef = draft.existingKeyRef || defaultKeyRef
+      const apiKey = draft.apiKey?.trim() || await TuiApp.prototype.resolveCredentialValue.call(this, keyRef)
+      const llm = this.llmService
+      if (llm?.discoverModels) {
+        try {
+          // Official discovery takes positional arguments and returns the model
+          // array directly; a failure here must not skip the endpoint probe below.
+          // Omit provider so a catalog id never degrades this into a local catalog read.
+          const discovered = await llm.discoverModels('llm-pi-ai', {
+            baseURL,
+            api,
+            ...(apiKey ? { apiKey } : {})
+          })
+          models = parseRemoteModelListing(discovered)
+          if (models.length > 0) source = baseURL
+        } catch (err) {
+          errorText = err instanceof Error ? err.message : String(err)
+          this.log('error', `model discovery failed: ${errorText}`, '/provider')
+        }
+      }
 
-    if (models.length === 0) {
-      try {
-        let endpoint = baseURL.replace(/\/+$/, '')
-        if (!endpoint.endsWith('/models')) {
-          endpoint = endpoint.endsWith('/v1') ? `${endpoint}/models` : `${endpoint}/v1/models`
-        }
-        const headers = { Accept: 'application/json' }
-        if (draft.apiKey?.trim()) {
-          headers.Authorization = `Bearer ${draft.apiKey.trim()}`
-        }
-        const res = await fetch(endpoint, {
-          headers,
-          signal: AbortSignal.timeout(6000)
-        })
-        if (res.ok) {
-          const json = await res.json()
-          const rawList = Array.isArray(json?.data) ? json.data : (Array.isArray(json?.models) ? json.models : (Array.isArray(json) ? json : []))
-          models = rawList.map((item) => {
-            const mId = item.id || item.name || item.model
-            return {
-              id: mId,
-              name: item.name || mId,
-              contextWindow: item.context_length || item.contextWindow || 131072,
-              maxTokens: item.max_tokens || item.maxTokens || 8192
+      if (models.length === 0) {
+        try {
+          let endpoint = baseURL.replace(/\/+$/, '')
+          if (!endpoint.endsWith('/models')) {
+            endpoint = endpoint.endsWith('/v1') ? `${endpoint}/models` : `${endpoint}/v1/models`
+          }
+          const headers = { Accept: 'application/json' }
+          if (apiKey) headers.Authorization = `Bearer ${apiKey}`
+          const res = await fetch(endpoint, {
+            headers,
+            signal: AbortSignal.timeout(6000)
+          })
+          if (res.ok) {
+            models = parseRemoteModelListing(await res.json())
+            if (models.length > 0) {
+              source = endpoint
+              errorText = ''
             }
-          }).filter((m) => !!m.id)
+          } else if (!errorText) {
+            errorText = `${endpoint} answered ${res.status}`
+          }
+        } catch (err) {
+          const probeError = err instanceof Error ? err.message : String(err)
+          if (!errorText) errorText = probeError
+          this.log('error', `model endpoint probe failed: ${probeError}`, '/provider')
         }
-      } catch (err) {
-        this.log('error', `model endpoint probe failed: ${err instanceof Error ? err.message : String(err)}`, '/provider')
       }
     }
 
-    this.providerPanel.discovering = false
-    this.providerPanel.discoveredCandidates = models
-    this.providerPanel.candidateSelected = 0
-    this.providerPanel.pickedCandidates = new Set(models.map((m) => m.id))
+    if (catalogMode && panel.catalogKnownComplete && panel.catalogKnownIds instanceof Set) {
+      models = models.map((model) => ({ ...model, installed: panel.catalogKnownIds.has(model.id) }))
+    }
+    panel.discovering = false
+    panel.discoveredCandidates = models
+    panel.discoveredSource = source
+    panel.discoverError = models.length === 0 ? (errorText || 'No chat models returned by the endpoint') : ''
+    panel.candidateSelected = 0
+    panel.discoverQuery = ''
+    panel.discoverFilterEditing = false
+    if (catalogMode) {
+      panel.pickedCandidates = new Set(
+        models.filter((model) => model.installed !== false).map((model) => model.id)
+      )
+    } else {
+      const currentIds = new Set(
+        (panel.formDraft?.models ?? []).map((model) => String(model?.id ?? model?.name ?? '')).filter(Boolean)
+      )
+      // Updating an existing custom endpoint keeps its known selections;
+      // a brand-new endpoint starts with all fetched models selected.
+      panel.pickedCandidates = currentIds.size > 0
+        ? new Set(models.filter((model) => currentIds.has(model.id)).map((model) => model.id))
+        : new Set(models.map((model) => model.id))
+    }
     this.scheduleRender()
   }
 
@@ -4937,9 +5476,10 @@ export class TuiApp {
             id: chosen.id,
             name: chosen.name,
             baseURL: chosen.baseURL || '',
-            api: chosen.api || 'openai',
+            api: normalizeProviderProtocol(chosen.api),
             custom: false,
-            models: [{ id: `${chosen.id}-default` }]
+            catalog: false,
+            models: []
           })
         }
       }
@@ -4950,6 +5490,7 @@ export class TuiApp {
     if (panel.view === 'form') {
       if (value === '\x1b' || value === '\x03') {
         panel.view = 'list'
+        panel.modelInput = undefined
         this.scheduleRender()
         return
       }
@@ -4964,26 +5505,29 @@ export class TuiApp {
         this.scheduleRender()
         return
       }
+      const fields = providerFormFieldOrder(panel)
       if (value === '\t' || value === '\r') {
-        if (panel.formField === 5 && value === '\r') {
-          return void this.saveProviderForm()
-        }
-        panel.formField = (panel.formField + 1) % 6
+        if (value === '\r' && panel.formField === 5) return void this.openProviderModels()
+        const index = fields.indexOf(panel.formField)
+        panel.formField = index === -1 ? fields[0] : fields[(index + 1) % fields.length]
         this.scheduleRender()
         return
       }
       if (value === '\x1b[Z') {
         // Shift+Tab
-        panel.formField = (panel.formField - 1 + 6) % 6
+        const index = fields.indexOf(panel.formField)
+        panel.formField = index === -1
+          ? fields[fields.length - 1]
+          : fields[(index - 1 + fields.length) % fields.length]
         this.scheduleRender()
         return
       }
       if (value.startsWith('\x1b[') || value.startsWith('\x1bO')) return this.onEscapeSequence(value)
 
       // Protocol cycling via space
-      if (panel.formField === 3 && value === ' ') {
-        const protos = panel.protocols || ['openai', 'anthropic', 'google']
-        const curIdx = protos.indexOf(panel.formDraft.api || 'openai')
+      if (!panel.catalogMode && panel.formField === 3 && value === ' ') {
+        const protos = panel.protocols || PROVIDER_PROTOCOLS
+        const curIdx = protos.indexOf(normalizeProviderProtocol(panel.formDraft.api))
         panel.formDraft.api = protos[(curIdx + 1) % protos.length]
         this.scheduleRender()
         return
@@ -4992,27 +5536,16 @@ export class TuiApp {
       // Models shortcuts
       if (panel.formField === 5) {
         if (value === 'f' || value === 'F') return void this.discoverModels()
-        if (value === '+' || value === 'a' || value === 'A') {
-          const curModels = panel.formDraft.models || []
-          const defaultId = `${panel.formDraft.id || 'model'}-v${curModels.length + 1}`
-          panel.formDraft.models = [...curModels, { id: defaultId, name: defaultId, contextWindow: 128000, maxTokens: 8192 }]
-          this.scheduleRender()
-          return
-        }
-        if (value === '-' || value === 'd' || value === 'D') {
-          const curModels = panel.formDraft.models || []
-          if (curModels.length > 0) {
-            panel.formDraft.models = curModels.slice(0, -1)
-            this.scheduleRender()
-          }
-          return
-        }
+        if (value === 'm' || value === 'M' || value === '\r') return void this.openProviderModels()
+        if (value === '+' || value === 'a' || value === 'A') return void this.openProviderModels(true)
+        if ((value === 'r' || value === 'R') && panel.catalogMode) return void this.resetCatalogProviderModels()
         return
       }
 
       // Text input fields (0: id, 1: displayName, 2: baseURL, 4: apiKey)
       const fieldKeys = ['id', 'displayName', 'baseURL', 'api', 'apiKey', 'models']
       const curKey = fieldKeys[panel.formField]
+      if (!curKey || curKey === 'api' || curKey === 'models') return
       if (curKey === 'id' && panel.editingProvider) {
         return // id is locked when editing
       }
@@ -5037,36 +5570,172 @@ export class TuiApp {
       return
     }
 
-    if (panel.view === 'discover') {
+    if (panel.view === 'models') {
+      const draft = panel.formDraft
+      if (value.startsWith('\x1b[') || value.startsWith('\x1bO')) return this.onEscapeSequence(value)
       if (value === '\x1b' || value === '\x03') {
-        panel.view = 'form'
+        if (panel.modelInput) {
+          panel.modelInput = undefined
+          panel.formError = ''
+        } else if (panel.modelFilterEditing) {
+          panel.modelFilterEditing = false
+          panel.modelQuery = ''
+          panel.formError = ''
+        } else if (panel.modelQuery) {
+          panel.modelQuery = ''
+          panel.formError = ''
+        } else {
+          panel.view = 'form'
+          panel.formError = ''
+        }
         this.scheduleRender()
         return
       }
+      if (value === '\x13' && !panel.modelInput && !panel.modelFilterEditing) return void this.saveProviderForm()
+      if (panel.modelFilterEditing) {
+        if (value === '\r') {
+          panel.modelFilterEditing = false
+          this.scheduleRender()
+          return
+        }
+        const current = String(panel.modelQuery ?? '')
+        if (value === '\x7f' || value === '\x08') {
+          panel.modelQuery = current.slice(0, -1)
+          selectFirstModelMatch(panel)
+          this.scheduleRender()
+          return
+        }
+        if (value === '\x15') {
+          panel.modelQuery = ''
+          this.scheduleRender()
+          return
+        }
+        if (value && !value.startsWith('\x1b')) {
+          const text = String(value).replace(/[\x00-\x1f\x7f]/g, '')
+          if (text) {
+            panel.modelQuery = current + text
+            selectFirstModelMatch(panel)
+            this.scheduleRender()
+          }
+        }
+        return
+      }
+      if (panel.modelInput) {
+        if (value === '\r') {
+          TuiApp.prototype.commitProviderModelInput.call(this)
+          return
+        }
+        const current = String(panel.modelInput.value ?? '')
+        if (value === '\x7f' || value === '\x08') {
+          panel.modelInput.value = current.slice(0, -1)
+          this.scheduleRender()
+          return
+        }
+        if (value === '\x15') {
+          panel.modelInput.value = ''
+          this.scheduleRender()
+          return
+        }
+        if (value && !value.startsWith('\x1b')) {
+          const text = String(value).replace(/[\x00-\x1f\x7f]/g, '')
+          if (text) {
+            panel.modelInput.value = current + text
+            this.scheduleRender()
+          }
+        }
+        return
+      }
+      if (value === '/') {
+        panel.modelFilterEditing = true
+        panel.formError = ''
+        this.scheduleRender()
+        return
+      }
+      if (value === '\r' || value === 'e' || value === 'E') return void this.editSelectedProviderModel()
+      if (value === 'a' || value === 'A' || value === '+') return void this.openProviderModels(true)
+      if (value === 'd' || value === 'D') return void this.deleteSelectedProviderModel()
+      if (value === 'f' || value === 'F') return void this.discoverModels()
+      if ((value === 'r' || value === 'R') && panel.catalogMode && draft) return void this.resetCatalogProviderModels()
+      return
+    }
+
+    if (panel.view === 'discover') {
+      if (value === '\x1b' || value === '\x03') {
+        if (panel.discoverFilterEditing) {
+          panel.discoverFilterEditing = false
+          panel.discoverQuery = ''
+          selectFirstDiscoveryMatch(panel)
+        } else if (panel.discoverQuery) {
+          panel.discoverQuery = ''
+          selectFirstDiscoveryMatch(panel)
+        } else {
+          panel.view = panel.discoverReturnView || 'form'
+          panel.discoverReturnView = 'form'
+        }
+        this.scheduleRender()
+        return
+      }
+      if (panel.discoverFilterEditing) {
+        if (value === '\r') {
+          panel.discoverFilterEditing = false
+          this.scheduleRender()
+          return
+        }
+        const current = String(panel.discoverQuery ?? '')
+        if (value === '\x7f' || value === '\x08') {
+          panel.discoverQuery = current.slice(0, -1)
+          selectFirstDiscoveryMatch(panel)
+          this.scheduleRender()
+          return
+        }
+        if (value === '\x15') {
+          panel.discoverQuery = ''
+          selectFirstDiscoveryMatch(panel)
+          this.scheduleRender()
+          return
+        }
+        if (value && !value.startsWith('\x1b')) {
+          const text = String(value).replace(/[\x00-\x1f\x7f]/g, '')
+          if (text) {
+            panel.discoverQuery = current + text
+            selectFirstDiscoveryMatch(panel)
+            this.scheduleRender()
+          }
+        }
+        return
+      }
+      if (value === '/') {
+        panel.discoverFilterEditing = true
+        this.scheduleRender()
+        return
+      }
+      const visible = filteredDiscoveryEntries(panel)
+      const currentVisible = () => visible.find((entry) => entry.index === panel.candidateSelected)
       if (value === ' ') {
-        const cand = panel.discoveredCandidates[panel.candidateSelected]
-        if (cand) {
-          if (panel.pickedCandidates.has(cand.id)) panel.pickedCandidates.delete(cand.id)
-          else panel.pickedCandidates.add(cand.id)
+        const entry = currentVisible()
+        if (entry) {
+          if (panel.pickedCandidates.has(entry.candidate.id)) panel.pickedCandidates.delete(entry.candidate.id)
+          else panel.pickedCandidates.add(entry.candidate.id)
           this.scheduleRender()
         }
         return
       }
       if (/^[1-9]$/.test(value)) {
-        const idx = Number(value) - 1
-        const cand = panel.discoveredCandidates[idx]
-        if (cand) {
-          if (panel.pickedCandidates.has(cand.id)) panel.pickedCandidates.delete(cand.id)
-          else panel.pickedCandidates.add(cand.id)
+        const entry = visible[Number(value) - 1]
+        if (entry) {
+          if (panel.pickedCandidates.has(entry.candidate.id)) panel.pickedCandidates.delete(entry.candidate.id)
+          else panel.pickedCandidates.add(entry.candidate.id)
           this.scheduleRender()
         }
         return
       }
       if (value === 'a' || value === 'A') {
-        if (panel.pickedCandidates.size === panel.discoveredCandidates.length) {
-          panel.pickedCandidates.clear()
+        const scope = visible.length > 0 ? visible : []
+        const allPicked = scope.length > 0 && scope.every((entry) => panel.pickedCandidates.has(entry.candidate.id))
+        if (allPicked) {
+          for (const entry of scope) panel.pickedCandidates.delete(entry.candidate.id)
         } else {
-          panel.pickedCandidates = new Set(panel.discoveredCandidates.map((c) => c.id))
+          for (const entry of scope) panel.pickedCandidates.add(entry.candidate.id)
         }
         this.scheduleRender()
         return
@@ -5075,14 +5744,18 @@ export class TuiApp {
         const picked = panel.pickedCandidates
         const cands = panel.discoveredCandidates.filter((c) => picked.has(c.id))
         if (cands.length > 0) {
-          panel.formDraft.models = cands.map((c) => ({
-            id: c.id,
-            name: c.name || c.id,
-            contextWindow: c.contextWindow || 131072,
-            maxTokens: c.maxTokens || 8192
-          }))
+          panel.formDraft.models = cands.map((c) => ({ id: c.id }))
+          panel.formDraft.modelsMode = 'custom'
+          panel.formDraft.modelsDirty = true
+          panel.modelSelected = 0
+          panel.modelQuery = ''
+          panel.modelFilterEditing = false
+          panel.formError = ''
         }
-        panel.view = 'form'
+        panel.discoverQuery = ''
+        panel.discoverFilterEditing = false
+        panel.view = panel.discoverReturnView === 'models' ? 'models' : 'form'
+        panel.discoverReturnView = 'form'
         this.scheduleRender()
         return
       }
@@ -5130,32 +5803,57 @@ export class TuiApp {
     }
 
     if (panel.view === 'form') {
+      const fields = providerFormFieldOrder(panel)
+      const index = fields.indexOf(panel.formField)
       if (value === '\x1b[A' || value === '\x1bOA') {
-        panel.formField = Math.max(0, panel.formField - 1)
+        panel.formField = index <= 0 ? fields[0] : fields[index - 1]
         this.scheduleRender()
       } else if (value === '\x1b[B' || value === '\x1bOB') {
-        panel.formField = Math.min(5, panel.formField + 1)
+        panel.formField = index === -1 || index >= fields.length - 1 ? fields[fields.length - 1] : fields[index + 1]
         this.scheduleRender()
-      } else if (panel.formField === 3 && (value === '\x1b[D' || value === '\x1bOD')) {
-        const protos = panel.protocols || ['openai', 'anthropic', 'google']
-        const curIdx = protos.indexOf(panel.formDraft.api || 'openai')
+      } else if (!panel.catalogMode && panel.formField === 3 && (value === '\x1b[D' || value === '\x1bOD')) {
+        const protos = panel.protocols || PROVIDER_PROTOCOLS
+        const curIdx = protos.indexOf(normalizeProviderProtocol(panel.formDraft.api))
         panel.formDraft.api = protos[(curIdx - 1 + protos.length) % protos.length]
         this.scheduleRender()
-      } else if (panel.formField === 3 && (value === '\x1b[C' || value === '\x1bOC')) {
-        const protos = panel.protocols || ['openai', 'anthropic', 'google']
-        const curIdx = protos.indexOf(panel.formDraft.api || 'openai')
+      } else if (!panel.catalogMode && panel.formField === 3 && (value === '\x1b[C' || value === '\x1bOC')) {
+        const protos = panel.protocols || PROVIDER_PROTOCOLS
+        const curIdx = protos.indexOf(normalizeProviderProtocol(panel.formDraft.api))
         panel.formDraft.api = protos[(curIdx + 1) % protos.length]
         this.scheduleRender()
       }
       return
     }
 
-    if (panel.view === 'discover') {
+    if (panel.view === 'models') {
+      if (panel.modelInput || panel.modelFilterEditing) return
+      const visible = filteredProviderModelEntries(panel)
+      if (visible.length === 0) return
+      const current = visible.findIndex((entry) => entry.index === panel.modelSelected)
       if (value === '\x1b[A' || value === '\x1bOA') {
-        panel.candidateSelected = Math.max(0, panel.candidateSelected - 1)
+        const next = current <= 0 ? 0 : current - 1
+        panel.modelSelected = visible[next].index
         this.scheduleRender()
       } else if (value === '\x1b[B' || value === '\x1bOB') {
-        panel.candidateSelected = Math.min(panel.discoveredCandidates.length - 1, panel.candidateSelected + 1)
+        const next = current === -1 ? 0 : Math.min(visible.length - 1, current + 1)
+        panel.modelSelected = visible[next].index
+        this.scheduleRender()
+      }
+      return
+    }
+
+    if (panel.view === 'discover') {
+      if (panel.discoverFilterEditing) return
+      const visible = filteredDiscoveryEntries(panel)
+      if (visible.length === 0) return
+      const current = visible.findIndex((entry) => entry.index === panel.candidateSelected)
+      if (value === '\x1b[A' || value === '\x1bOA') {
+        const next = current <= 0 ? 0 : current - 1
+        panel.candidateSelected = visible[next].index
+        this.scheduleRender()
+      } else if (value === '\x1b[B' || value === '\x1bOB') {
+        const next = current === -1 ? 0 : Math.min(visible.length - 1, current + 1)
+        panel.candidateSelected = visible[next].index
         this.scheduleRender()
       }
       return
@@ -7522,8 +8220,10 @@ export class TuiApp {
       return
     }
     if (this.providerPanel) {
-      const { view, formField } = this.providerPanel
+      const { view, formField, modelInput, modelFilterEditing, discoverFilterEditing } = this.providerPanel
       if (view === 'form' && [0, 1, 2, 4].includes(formField)) this.handleToken(singleLineText())
+      else if (view === 'models' && (modelInput || modelFilterEditing)) this.handleToken(singleLineText())
+      else if (view === 'discover' && discoverFilterEditing) this.handleToken(singleLineText())
       return
     }
     if (this.modelPicker) {
@@ -9089,6 +9789,7 @@ export class TuiApp {
       const { view } = this.providerPanel
       if (view === 'add-preset') return renderAddPresetPicker(this.providerPanel, capacity, columns, ANSI)
       if (view === 'form') return renderProviderForm(this.providerPanel, columns, ANSI)
+      if (view === 'models') return renderProviderModels(this.providerPanel, capacity, columns, ANSI)
       if (view === 'discover') return renderDiscoverModelsModal(this.providerPanel, capacity, columns, ANSI)
       if (view === 'delete-confirm') return renderDeleteConfirmModal(this.providerPanel, ANSI)
       return renderProviderList(this.providerPanel, currentModelSelection(this.agent, this.activeModel) ?? this.ctx.agentDefaultModel?.currentSelection?.(), capacity, columns, ANSI)
