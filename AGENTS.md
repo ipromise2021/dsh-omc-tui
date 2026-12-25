@@ -62,3 +62,28 @@ node -e "Promise.all([import('./src/index.js'), import('./src/renderer/themes.js
 * `style(...)`: 终端排版、ANSI 配色或微调
 * `refactor(...)`: 代码结构重构（不改变功能）
 * `docs(...)`: 文档更新
+
+### 3. npm 发布认证（本机约定）
+
+用户授权发布后，**优先使用本机已有的 `npm_token`，不要默认要求浏览器登录或执行 `npm login`**。该方式已用于 2026-11-02 的 `v0.2.18` 发布。
+
+1. 先在进程环境中查找 `npm_token`，兼容 `NPM_TOKEN`、`NODE_AUTH_TOKEN`。若进程未继承该变量，本机已确认的来源是 `~/.zprofile` 中的 `npm_token` 赋值；只安全解析目标变量，不执行或输出整个启动文件。
+2. Token 仅通过子进程环境变量 `NODE_AUTH_TOKEN` 传递。创建权限为 `0600` 的临时 npm 配置，通过 `NPM_CONFIG_USERCONFIG` 指向它；配置只保存环境变量引用：
+
+   ```ini
+   registry=https://registry.npmjs.org/
+   //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+   ```
+
+3. 以下命令均在带有上述环境变量的子进程中执行。先校验账号，再发布已验证的 tarball；显式指定官方 Registry，避免默认镜像或旧认证配置干扰：
+
+   ```sh
+   npm whoami --registry=https://registry.npmjs.org
+   npm publish "$release_tarball" --registry=https://registry.npmjs.org --access=public --tag=latest
+   ```
+
+4. 不带本机 Token 的普通 `npm whoami` 返回 `401`，不足以判断 Token 已失效；必须先按上述方式加载并校验。只有本机 Token 确实缺失、失效、权限不足或 Registry 明确要求额外认证时，才请用户补充认证操作。不得要求用户在聊天中粘贴密码、验证码或 Token。
+5. 不得把 Token 放进命令行参数、仓库文件或持久化 `.npmrc`，也不得通过 `echo`、`env`、`set -x`、搜索结果或错误日志输出其值。处理命令输出时应遮蔽可能出现的 Token；无论成功或失败，均清理临时 npm 配置。
+6. 发布后从官方 Registry 核验版本、`latest` 和 tarball integrity。发布命令成功后若单版本接口短暂返回 `404`，先检查缓存刷新后的包元数据，不要重复发布同一版本。
+
+此约定只规定认证方式，不代表自动授权提交、推送或发布；这些操作仍须遵守用户的明确指令。
