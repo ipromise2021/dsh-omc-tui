@@ -44,8 +44,10 @@ const BARE_CSI_CONTINUATION = /^\[(?:<|[?>]|[ABCDHFIO]$|[0-9;]+[ABCDHF~RcytnmuM]
 // reads. Keep the narrowly-scoped `ESC` → `[` bridge alive long enough for
 // that recovery without delaying ordinary typing in normal input flow.
 const LATE_MOUSE_REPORT_GRACE_MS = 1000
+const BARE_BRACKET_WAIT_MS = 300
 const LATE_MOUSE_BODY_GRACE_MS = 10_000
 const PASTE_START = '\x1b[200~'
+const PASTE_STALL_MS = 500
 const PASTE_INACTIVITY_TIMEOUT_MS = 30_000
 const PASTE_MAX_DURATION_MS = 5 * 60_000
 // Shorter prefixes stay ambiguous with real keys (Escape, Alt+O, Alt+], Alt+P,
@@ -99,13 +101,13 @@ export class InputRouter {
       if (str === '[') {
         this.buffer = str
         this.bufferKind = 'bare-sgr-introducer'
-        this.setFlushTimer(LATE_MOUSE_REPORT_GRACE_MS)
+        this.setFlushTimer(BARE_BRACKET_WAIT_MS)
         return
       }
       if (/^\[[0-9;]+$/.test(str)) {
         this.buffer = str
         this.bufferKind = 'bare-csi-numeric'
-        this.setFlushTimer(LATE_MOUSE_REPORT_GRACE_MS)
+        this.setFlushTimer(BARE_BRACKET_WAIT_MS)
         return
       }
       // The leading Escape already flushed as a real key while a terminal
@@ -127,7 +129,7 @@ export class InputRouter {
     if ((pendingKind === 'bare-sgr-introducer' || pendingKind === 'bare-csi-numeric') && /^\[[0-9;]+$/.test(str)) {
       this.buffer = str
       this.bufferKind = 'bare-csi-numeric'
-      this.setFlushTimer(LATE_MOUSE_REPORT_GRACE_MS)
+      this.setFlushTimer(BARE_BRACKET_WAIT_MS)
       return
     }
 
@@ -154,6 +156,12 @@ export class InputRouter {
     }
 
     // 1. Bracketed paste mode continuation
+    // A missing end marker otherwise swallows even interrupt requests. Never
+    // dispatch the buffered text as keystrokes or interrupt the running agent.
+    if (this.inPaste && str === '\x03' && (this.pasteStalled || Date.now() - this.pasteLastActivityAt >= PASTE_STALL_MS)) {
+      this.resetPaste()
+      return
+    }
     if (this.inPaste && (
       Date.now() - this.pasteLastActivityAt > PASTE_INACTIVITY_TIMEOUT_MS ||
       Date.now() - this.pasteStartedAt > PASTE_MAX_DURATION_MS
@@ -172,6 +180,7 @@ export class InputRouter {
         return
       } else {
         this.pasteBuffer = full
+        this.watchPaste()
         return
       }
     }
@@ -235,7 +244,7 @@ export class InputRouter {
           this.buffer = str.slice(i)
           // Keep the ordinary Escape/CSI grace period while the marker is ambiguous.
           this.bufferKind = this.buffer === '\x1b' ? undefined : 'escape-prefix'
-          this.setFlushTimer(150)
+          this.setFlushTimer(this.buffer === '\x1b' ? 100 : 150)
           return
         }
         this.inPaste = true
@@ -252,6 +261,7 @@ export class InputRouter {
           if (afterPaste) this.processInput(afterPaste)
           return
         }
+        this.watchPaste()
         return
       }
 
@@ -380,9 +390,9 @@ export class InputRouter {
       }
 
       // 4. Normal character / byte
-      const char = str[i]
+      const char = String.fromCodePoint(str.codePointAt(i))
       this.app?.handleToken?.(char)
-      i += 1
+      i += char.length
     }
   }
 
@@ -435,6 +445,7 @@ export class InputRouter {
     this.buffer = ''
     this.bufferKind = undefined
     this.bufferContinuation = ''
+    this.pasteStalled = false
     this.resetPaste()
   }
 
@@ -449,7 +460,22 @@ export class InputRouter {
     return origin && this.app?.agent === origin.agent && this.app?.questionPanel === origin.question
   }
 
+  watchPaste() {
+    if (this.pasteStalled) return
+    clearTimeout(this.pasteTimer)
+    this.pasteTimer = setTimeout(() => {
+      this.pasteStalled = true
+      this.app?.scheduleRender?.()
+    }, PASTE_STALL_MS)
+    this.pasteTimer.unref?.()
+  }
+
   resetPaste() {
+    clearTimeout(this.pasteTimer)
+    if (this.pasteStalled) {
+      this.pasteStalled = false
+      this.app?.scheduleRender?.()
+    }
     this.inPaste = false
     this.pasteBuffer = ''
     this.pasteLastActivityAt = 0

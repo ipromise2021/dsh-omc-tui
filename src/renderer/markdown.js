@@ -1,4 +1,4 @@
-import { safe, wrap, wrapWithSpans, stripMarkdownSyntax, graphemeEntries, widthOf, visibleOf, truncateWidth } from './ansi.js'
+import { safe, wrap, wrapWithSpans, wrapCachedLine, stripMarkdownSyntax, graphemeEntries, widthOf, visibleOf, truncateWidth } from './ansi.js'
 import { ANSI as defaultAnsi } from './themes.js'
 
 export function tokenizeInlineMarkdown(rawText) {
@@ -87,10 +87,17 @@ export function renderTokensSlice(tokens, sliceStart, sliceEnd, base = '', ANSI 
   return out
 }
 
-export function renderMarkdownDocument(text, contentWidth, base = '', ANSI = defaultAnsi) {
-  const rows = []
-  const rowSpans = []
-  let plainText = ''
+export function renderMarkdownDocument(text, contentWidth, base = '', ANSI = defaultAnsi, stream) {
+  const source = safe(text)
+  const previous = stream?.document
+  const reuse = previous && stream.width === contentWidth && stream.theme === ANSI &&
+    stream.base === base && source.startsWith(stream.source)
+  if (reuse && source === stream.source) return previous
+  let checkpoint = reuse ? stream.checkpoint : undefined
+  const rows = checkpoint ? previous.rows.slice(0, checkpoint.rows) : []
+  const rowSpans = checkpoint ? previous.rowSpans.slice(0, checkpoint.rows) : []
+  let plainText = checkpoint ? previous.plainText.slice(0, checkpoint.length) : ''
+  let tail
 
   const appendLogicalSegment = (content) => {
     if (plainText.length > 0) {
@@ -125,10 +132,15 @@ export function renderMarkdownDocument(text, contentWidth, base = '', ANSI = def
     })
   }
 
-  const rawLines = safe(text).split(/\r?\n/)
-  let i = 0
+  const rawLines = source.split(/\r?\n/)
+  let i = checkpoint?.line ?? 0
 
   while (i < rawLines.length) {
+    // Resume only at a block boundary with a complete lookahead line. A
+    // trailing newline can still become another table row or a closing fence.
+    if (stream && i > 0 && i < rawLines.length - 1) {
+      checkpoint = { line: i, rows: rows.length, length: plainText.length }
+    }
     const line = rawLines[i]
 
     // 1. Fenced Code Blocks (```lang ... ```)
@@ -409,7 +421,10 @@ export function renderMarkdownDocument(text, contentWidth, base = '', ANSI = def
 
     const contIndent = isQuote ? prefix : ' '.repeat(widthOf(prefix.replace(/\x1b\[[^m]*m/g, '')))
     const maxWrap = Math.max(10, contentWidth - widthOf(prefix.replace(/\x1b\[[^m]*m/g, '')))
-    const { lines: wrappedLines, spans } = wrapWithSpans(cleanContent, maxWrap)
+    if (stream && i === rawLines.length - 1) {
+      tail = wrapCachedLine(cleanContent, maxWrap, reuse ? stream.tail : undefined)
+    }
+    const { lines: wrappedLines, spans } = tail ?? wrapWithSpans(cleanContent, maxWrap)
 
     let first = true
     for (let idx = 0; idx < wrappedLines.length; idx++) {
@@ -429,7 +444,9 @@ export function renderMarkdownDocument(text, contentWidth, base = '', ANSI = def
     i++
   }
 
-  return { rows, rowSpans, plainText }
+  const document = { rows, rowSpans, plainText }
+  if (stream) Object.assign(stream, { source, width: contentWidth, theme: ANSI, base, checkpoint, tail, document })
+  return document
 }
 
 export function renderMarkdownRows(text, contentWidth, base = '', ANSI = defaultAnsi) {

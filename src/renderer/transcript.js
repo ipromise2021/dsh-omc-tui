@@ -864,7 +864,7 @@ export function projectTranscript(events = [], columns = 80, options = {}) {
     }
 
     if (hasText) {
-      const doc = renderMarkdownDocument(activeStream.text, contentWidth, ANSI.answer, ANSI)
+      const doc = renderMarkdownDocument(activeStream.text, contentWidth, ANSI.answer, ANSI, options.streamMarkdownCache)
       const answerRows = [...doc.rows]
       if (answerRows.length > 0) {
         answerRows[answerRows.length - 1] += `${ANSI.blue}▋${ANSI.reset}`

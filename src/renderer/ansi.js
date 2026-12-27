@@ -23,6 +23,11 @@ export function graphemeEntries(text) {
   return Array.from(graphemeSegments(text))
 }
 
+export function graphemeAt(text, index) {
+  if (graphemeSegmenter) return graphemeSegmenter.segment(text).containing(index)
+  return graphemeEntries(text).find(entry => entry.index + entry.segment.length > index)
+}
+
 function isCombining(codePoint) {
   return (codePoint >= 0x0300 && codePoint <= 0x036f) ||
     (codePoint >= 0x1ab0 && codePoint <= 0x1aff) ||
@@ -65,6 +70,11 @@ function isWideCodePoint(codePoint) {
 }
 
 function graphemeWidth(segment) {
+  if (segment.length === 1) {
+    const code = segment.charCodeAt(0)
+    if (code === 0xfe0f || code === 0x20e3) return 2
+    return isCombining(code) ? 0 : isWideCodePoint(code) ? 2 : 1
+  }
   const codePoints = Array.from(segment, (char) => char.codePointAt(0))
   if (codePoints.length === 0) return 0
   if (codePoints.filter((codePoint) => codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff).length >= 2) return 2
@@ -76,7 +86,7 @@ function graphemeWidth(segment) {
 
 export function widthOf(text) {
   let width = 0
-  for (const { segment } of graphemeEntries(text)) width += graphemeWidth(segment)
+  for (const { segment } of graphemeSegments(text)) width += graphemeWidth(segment)
   return width
 }
 
@@ -136,8 +146,8 @@ export function truncateAnsi(text, max) {
       out += token
       continue
     }
-    for (const { segment } of graphemeEntries(token)) {
-      const w = widthOf(segment)
+    for (const { segment } of graphemeSegments(token)) {
+      const w = graphemeWidth(segment)
       if (width + w > max) {
         return out + '\x1b[0m'
       }
@@ -207,10 +217,8 @@ export function wrapWithSpans(text, columns) {
       continue
     }
 
-    // The remaining width is tracked instead of re-measured: measuring and
-    // re-segmenting the whole tail on every iteration made this quadratic.
-    let lineWidth = widthOf(line)
-    while (lineWidth > width) {
+    // Only scan up to the first overflowing grapheme of each row.
+    while (line) {
       let cut = -1
       let cutWidth = 0
       let acc = 0
@@ -227,6 +235,7 @@ export function wrapWithSpans(text, columns) {
         }
         acc += w
       }
+      if (budgetEnd === line.length) break
       if (cut >= 0 && cutWidth >= Math.floor(width / 2)) {
         const head = line.slice(0, cut).trimEnd()
         const headTrimmedLen = head.length
@@ -238,10 +247,11 @@ export function wrapWithSpans(text, columns) {
         lines.push(head)
 
         // Skip whitespace between wrapped words in source string
-        let skip = 0
-        while (cut + skip < line.length && /\s/.test(line[cut + skip])) skip += 1
-        const nextStartInLine = cut + skip
-        lineWidth -= cutWidth + widthOf(line.slice(cut, nextStartInLine))
+        let nextStartInLine = cut
+        for (const { segment } of graphemeSegments(line.slice(cut))) {
+          if (!/^\s+$/u.test(segment)) break
+          nextStartInLine += segment.length
+        }
         lineSourceOffset += nextStartInLine
         line = line.slice(nextStartInLine)
       } else {
@@ -256,7 +266,6 @@ export function wrapWithSpans(text, columns) {
         lines.push(head)
         lineSourceOffset += head.length
         line = line.slice(head.length)
-        lineWidth -= acc
       }
     }
 
@@ -280,6 +289,29 @@ export function wrapWithSpans(text, columns) {
 
 export function wrap(text, columns) {
   return wrapWithSpans(text, columns).lines
+}
+
+// Cache only the previous layout of a single logical line. Rewind past the
+// word-wrap lookahead so an edit can change the last break or join a grapheme.
+export function wrapCachedLine(text, columns, previous) {
+  if (previous?.columns === columns) {
+    if (previous.text === text) return previous
+    const keep = previous.spans.length - 4
+    if (keep > 0) {
+      const start = previous.spans[keep].sourceStart
+      const stable = previous.spans.at(-1).sourceStart
+      if (text.startsWith(previous.text.slice(0, stable)) &&
+          widthOf(text.slice(start, stable)) > columns + 2) {
+        const tail = wrapWithSpans(text.slice(start), columns)
+        const spans = previous.spans.slice(0, keep)
+        for (const span of tail.spans) {
+          spans.push({ ...span, sourceStart: start + span.sourceStart, sourceEnd: start + span.sourceEnd })
+        }
+        return { text, columns, spans, lines: previous.lines.slice(0, keep).concat(tail.lines) }
+      }
+    }
+  }
+  return { text, columns, ...wrapWithSpans(text, columns) }
 }
 
 export function shorten(text, size = 110) {

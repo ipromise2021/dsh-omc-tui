@@ -1,4 +1,4 @@
-import { graphemeEntries, widthOf } from '../renderer/ansi.js'
+import { graphemeAt, graphemeEntries, widthOf } from '../renderer/ansi.js'
 
 export function wordAt(text, index) {
   let start = index
@@ -22,24 +22,15 @@ export function colToIndex(text, lineStart, col) {
 }
 
 export function alignCodePoint(text, index, direction) {
-  const entries = graphemeEntries(text)
   const clamped = Math.max(0, Math.min(index, text.length))
-  if (direction < 0) {
-    for (let i = 0; i < entries.length; i += 1) {
-      const start = entries[i].index
-      const end = start + entries[i].segment.length
-      if (clamped === start) return start
-      if (clamped > start && clamped < end) return start
-    }
-    return clamped
-  }
-  for (let i = 0; i < entries.length; i += 1) {
-    const start = entries[i].index
-    const end = start + entries[i].segment.length
-    if (clamped === start) return start
-    if (clamped > start && clamped < end) return end
-  }
-  return clamped
+  if (clamped === 0 || clamped === text.length) return clamped
+  const entry = graphemeAt(text, clamped)
+  if (!entry || entry.index === clamped) return clamped
+  return direction < 0 ? entry.index : entry.index + entry.segment.length
+}
+
+export function dropLastGrapheme(text) {
+  return text.slice(0, alignCodePoint(text, text.length - 1, -1))
 }
 
 export function moveWordLeft(text, cursor) {

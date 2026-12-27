@@ -30,6 +30,7 @@ import {
   visibleOf,
   padWidth,
   wrap,
+  wrapCachedLine,
   shorten,
   formatTokens,
   formatTime,
@@ -382,6 +383,7 @@ import {
   wordAt,
   colToIndex,
   alignCodePoint,
+  dropLastGrapheme,
   moveWordLeft,
   moveWordRight,
   moveCursorLine,
@@ -536,6 +538,8 @@ const PRESET_PROVIDERS = [
 
 // ── the app ──────────────────────────────────────────────────────────────
 
+const PRINTABLE_INPUT = /^[^\p{Cc}\p{Cs}]+$/u
+
 export class TuiApp {
   constructor(ctx, config) {
     this.ctx = ctx
@@ -634,6 +638,7 @@ export class TuiApp {
     this.lastCursorRowInFooter = 0
     this.lastCursorColumnInFooter = 0
     this.lastFooterLines = []
+    this.previousFooter = undefined
     this.inputTopInFooter = 0
     this.activityIndex = -1
     this.activityAt = 0
@@ -1691,12 +1696,16 @@ export class TuiApp {
 
   projectLiveStreamDocument(columns = process.stdout.columns || 80) {
     const suppressTurnHeader = hasTurnHeaderInCurrentTurn(this.baseTranscriptDocument)
+    const activeStream = this.activeStreamPayload()
+    if (!activeStream?.text) this.streamMarkdownCache = undefined
+    else this.streamMarkdownCache ??= {}
     return projectTranscript([], columns, {
       expandedKeys: this.expandedKeys,
       activeModel: currentModelSelection(this.agent, this.activeModel),
       defaultModel: this.agent?.options?.model || '',
       ANSI,
-      activeStream: this.activeStreamPayload(),
+      activeStream,
+      streamMarkdownCache: this.streamMarkdownCache,
       suppressTurnHeader
     })
   }
@@ -5566,7 +5575,7 @@ export class TuiApp {
 
       if (value === '\x7f' || value === '\x08') {
         // Backspace
-        panel.formDraft[curKey] = (panel.formDraft[curKey] || '').slice(0, -1)
+        panel.formDraft[curKey] = dropLastGrapheme(panel.formDraft[curKey] || '')
         this.scheduleRender()
         return
       }
@@ -5614,7 +5623,7 @@ export class TuiApp {
         }
         const current = String(panel.modelQuery ?? '')
         if (value === '\x7f' || value === '\x08') {
-          panel.modelQuery = current.slice(0, -1)
+          panel.modelQuery = dropLastGrapheme(current)
           selectFirstModelMatch(panel)
           this.scheduleRender()
           return
@@ -5641,7 +5650,7 @@ export class TuiApp {
         }
         const current = String(panel.modelInput.value ?? '')
         if (value === '\x7f' || value === '\x08') {
-          panel.modelInput.value = current.slice(0, -1)
+          panel.modelInput.value = dropLastGrapheme(current)
           this.scheduleRender()
           return
         }
@@ -5697,7 +5706,7 @@ export class TuiApp {
         }
         const current = String(panel.discoverQuery ?? '')
         if (value === '\x7f' || value === '\x08') {
-          panel.discoverQuery = current.slice(0, -1)
+          panel.discoverQuery = dropLastGrapheme(current)
           selectFirstDiscoveryMatch(panel)
           this.scheduleRender()
           return
@@ -6740,6 +6749,7 @@ export class TuiApp {
 
   captureLocalBashOutput(job, text) {
     this.appendLocalBashOutput(job, text)
+    if (this.activeBash === job) this.scheduleRender()
     job.harnessJob?.append(text)
     if (!job.jobsManaged) this.updateLocalJobOutput(job, text)
   }
@@ -7968,14 +7978,10 @@ export class TuiApp {
       if (!ended) this.backgroundBash(active, '60s')
     }, 60_000)
     active.timeout = timer
-    child.stdout.on('data', (chunk) => {
-      const text = chunk.toString('utf8')
-      this.captureLocalBashOutput(active, text)
-    })
-    child.stderr.on('data', (chunk) => {
-      const text = chunk.toString('utf8')
-      this.captureLocalBashOutput(active, text)
-    })
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding('utf8')
+      stream.on('data', text => this.captureLocalBashOutput(active, text))
+    }
     const finish = ({ code, error } = {}) => {
       if (ended) return
       ended = true
@@ -8292,7 +8298,17 @@ export class TuiApp {
         this.traceInputChunkBytes = Buffer.byteLength(decoded)
         void appendFile(join(this.stateDir(), 'input-trace.log'), `${new Date().toISOString()} chunk ${this.traceInputChunkBytes} bytes\n`).catch(() => {})
       }
-      this.inputRouter.processInput(decoded)
+      // Dispatch every key in order, but paint only the final edit of this read.
+      this.batchingInput = true
+      try {
+        this.inputRouter.processInput(decoded)
+      } finally {
+        this.batchingInput = false
+        if (this.inputRenderRequested) {
+          this.inputRenderRequested = false
+          this.render({ deferProjection: this.renderPending })
+        }
+      }
     }
   }
 
@@ -8496,7 +8512,7 @@ export class TuiApp {
           this.scheduleRender()
           return
         }
-        if (/^[\x20-\x7e\u00a0-\uffff]+$/u.test(value)) {
+        if (PRINTABLE_INPUT.test(value)) {
           const cursor = alignCodePoint(request.directoryInput, request.directoryCursor, -1)
           request.directoryInput = request.directorySelected
             ? value
@@ -8576,7 +8592,7 @@ export class TuiApp {
       if (value === '\r' || value === '\t') this.chooseFile()
       else if (value === '\x1b' || value === '\x03') this.goUpFilePicker()
       else if (value.startsWith('\x1b[')) this.onEscapeSequence(value)
-      else if (/^[\x20-\x7e\u00a0-\uffff]+$/u.test(value)) this.insertText(value)
+      else if (PRINTABLE_INPUT.test(value)) this.insertText(value)
       else if (value === '\x7f' || value === '\x08') {
         const atIndex = this.input.lastIndexOf('@', this.cursor - 1)
         const afterAt = this.input.slice(atIndex + 1, this.cursor)
@@ -8596,10 +8612,10 @@ export class TuiApp {
         this.scheduleRender()
       } else if (value.startsWith('\x1b[')) this.onEscapeSequence(value)
       else if (value === '\x7f' || value === '\x08') {
-        this.commandPalette.query = this.commandPalette.query.slice(0, -1)
+        this.commandPalette.query = dropLastGrapheme(this.commandPalette.query)
         this.updateCommandPalette()
         this.scheduleRender()
-      } else if (/^[\x20-\x7e\u00a0-\uffff]+$/u.test(value)) {
+      } else if (PRINTABLE_INPUT.test(value)) {
         this.commandPalette.query += value
         this.updateCommandPalette()
         this.scheduleRender()
@@ -8614,10 +8630,10 @@ export class TuiApp {
         this.scheduleRender()
       } else if (value.startsWith('\x1b[')) this.onEscapeSequence(value)
       else if (value === '\x7f' || value === '\x08') {
-        this.historySearch.query = this.historySearch.query.slice(0, -1)
+        this.historySearch.query = dropLastGrapheme(this.historySearch.query)
         this.updateHistorySearch()
         this.scheduleRender()
-      } else if (/^[\x20-\x7e\u00a0-\uffff]+$/u.test(value)) {
+      } else if (PRINTABLE_INPUT.test(value)) {
         this.historySearch.query += value
         this.updateHistorySearch()
         this.scheduleRender()
@@ -8638,7 +8654,7 @@ export class TuiApp {
         this.scheduleRender()
       } else if (value === '\x7f' || value === '\x08') {
         if ((this.modelPicker.query ?? '').length > 0) {
-          this.updateModelPickerSearch(this.modelPicker.query.slice(0, -1))
+          this.updateModelPickerSearch(dropLastGrapheme(this.modelPicker.query))
           this.scheduleRender()
         }
       } else if (value === '\x15') {
@@ -8649,7 +8665,7 @@ export class TuiApp {
         words.pop()
         this.updateModelPickerSearch(words.join(' '))
         this.scheduleRender()
-      } else if (/^[\x20-\x7e\u00a0-\uffff]+$/u.test(value)) {
+      } else if (PRINTABLE_INPUT.test(value)) {
         this.updateModelPickerSearch((this.modelPicker.query ?? '') + value)
         this.scheduleRender()
       } else if (value.startsWith('\x1b[') || value.startsWith('\x1bO')) {
@@ -8906,7 +8922,7 @@ export class TuiApp {
     }
 
     if (value.startsWith('\x1b[')) return this.onEscapeSequence(value)
-    if (/^[\x20-\x7e\u00a0-\uffff]+$/u.test(value)) return this.insertText(value)
+    if (PRINTABLE_INPUT.test(value)) return this.insertText(value)
   }
 
   scheduleImageFlush() {
@@ -9246,7 +9262,13 @@ export class TuiApp {
     // Bracketed paste arrives as many PTY chunks. Keep the input buffer and
     // cursor current, but repaint only after the closing marker (or timeout).
     if (this.bracketing) return
-    if (immediate && !this.active) {
+    if (this.batchingInput) {
+      this.inputRenderRequested = true
+      // A synchronous command may also have dirtied the transcript.
+      // Keep its timer separate from the paint at the end of the read.
+      if (!this.transcriptProjectionPending && !this.needsLiveProjection) return
+    }
+    if (immediate && !this.active && !this.batchingInput) {
       if (this.renderTimer) {
         clearTimeout(this.renderTimer)
         this.renderTimer = undefined
@@ -9389,7 +9411,7 @@ export class TuiApp {
     const plainImageTags = this.pendingImages.length > 0
       ? this.pendingImages.map((_ref, idx) => `[Image #${idx + 1}]`).join(' ')
       : ''
-    const imageTagWidth = plainImageTags ? plainImageTags.length + 1 : 0
+    const imageTagWidth = plainImageTags ? widthOf(plainImageTags) + 1 : 0
 
     const imageTags = this.pendingImages.length > 0
       ? this.pendingImages.map((_ref, idx) => `${(ANSI.cyan ?? ANSI.teal ?? ANSI.blue)}${ANSI.bold}[Image #${idx + 1}]${ANSI.reset}`).join(' ')
@@ -9402,7 +9424,7 @@ export class TuiApp {
         `${prefix}${ANSI.blueSoft}${hint}${ANSI.reset} ${ANSI.dim}· Enter sends as-is · type to expand${ANSI.reset}${status}`
       ]
       this.caretRow = 0
-      this.caretCol = prefixWidth + imageTagWidth + hint.length
+      this.caretCol = prefixWidth + imageTagWidth + widthOf(hint)
       this.inputRowCount = lines.length
       this.inputWindowStart = 0
       this.inputOffsets = [0]
@@ -9410,6 +9432,7 @@ export class TuiApp {
     }
 
     if (this.input === '') {
+      this.inputLayout = undefined
       this.caretRow = 0
       this.caretCol = prefixWidth + imageTagWidth
       this.inputRowCount = 1
@@ -9436,24 +9459,23 @@ export class TuiApp {
     const shellGhost = this.shellCompletionGhost?.() ?? ''
 
     const firstLineWidth = Math.max(12, draftWidth - imageTagWidth)
-    const beforeLines = displayInput.slice(0, displayCursor).split('\n')
-    const caretLine = beforeLines.pop() ?? ''
-    const rendered = displayInput.split('\n').map((line, idx) => wrap(line, idx === 0 ? firstLineWidth : draftWidth))
     const block = []
     const offsets = []
-    let blockOffset = 0
+    let lineStart = 0
     let caretRow = 0
-    for (const [index, wrapped] of rendered.entries()) {
-      if (index > 0) blockOffset += 1 // consume the hard newline without adding a visual spacer row
-      for (const piece of wrapped) {
-        block.push(piece)
-        offsets.push(blockOffset)
-        blockOffset += piece.length
+    const previous = this.inputLayout
+    this.inputLayout = displayInput.split('\n').map((line, index) => {
+      const layout = wrapCachedLine(safe(line), index === 0 ? firstLineWidth : draftWidth, previous?.[index])
+      for (const span of layout.spans) {
+        const start = lineStart + span.sourceStart
+        if (start <= displayCursor) caretRow = block.length
+        offsets.push(start)
+        block.push(span.text)
       }
-      if (index < beforeLines.length) caretRow += Math.max(1, wrapped.length)
-    }
-    const caretWrapped = wrap(caretLine, beforeLines.length === 0 ? firstLineWidth : draftWidth)
-    caretRow += caretWrapped.length - 1
+      lineStart += line.length + 1
+      return layout
+    })
+    const caretPrefix = block[caretRow].slice(0, displayCursor - offsets[caretRow])
 
     const slashName = displayInput.match(/^\/([^\s]*)/)?.[1]
     const slashItem = slashName ? this.commandItems().find((item) => item.name === slashName) : undefined
@@ -9523,14 +9545,14 @@ export class TuiApp {
     for (let i = windowStart; i < Math.min(total, windowStart + limit); i++) {
       const prefix = (i === 0) ? (imageTags ? `${prompt}${imageTags} ` : prompt) : '  '
       const isLastInputLine = i === total - 1 && shellGhost && displayCursor === displayInput.length
-      const ghostBudget = Math.max(0, draftWidth - widthOf(visibleOf(block[i] ?? '')))
+      const ghostBudget = isLastInputLine ? draftWidth - widthOf(visibleOf(block[i] ?? '')) : 0
       const ghost = isLastInputLine && ghostBudget > 0
         ? `${ANSI.muted}${safe(truncateWidth(shellGhost, ghostBudget))}${ANSI.reset}`
         : ''
       out.push(`${prefix}${formatLineText(block[i], offsets[i] ?? 0)}${ghost}`)
     }
     this.caretRow = caretRow - windowStart
-    this.caretCol = prefixWidth + (caretRow === 0 ? imageTagWidth : 0) + widthOf(caretWrapped[caretWrapped.length - 1] ?? '')
+    this.caretCol = prefixWidth + (caretRow === 0 ? imageTagWidth : 0) + widthOf(caretPrefix)
     this.inputRowCount = out.length
     this.inputWindowStart = windowStart
     this.inputOffsets = offsets
@@ -9551,6 +9573,7 @@ export class TuiApp {
       this.lastCursorRowInFooter = 0
       this.lastCursorColumnInFooter = 0
       this.lastFooterLines = []
+      this.previousFooter = undefined
     }
   }
 
@@ -9583,6 +9606,7 @@ export class TuiApp {
     this.lastCursorRowInFooter = 0
     this.lastCursorColumnInFooter = 0
     this.lastFooterLines = []
+    this.previousFooter = undefined
 
     const content = lines.join('\n') + '\n'
 
@@ -9600,7 +9624,7 @@ export class TuiApp {
     if (overlayCaret || (this.caretRow !== undefined && this.inputTopInFooter !== undefined && !hasModalOverlay)) {
       const rowInFooter = overlayCaret
         ? this.overlayCaretRow
-        : this.inputTopInFooter + (this.caretRow - (this.inputWindowStart ?? 0))
+        : this.inputTopInFooter + this.caretRow
       const caretCol = overlayCaret ? this.overlayCaretCol : this.caretCol
       const upLines = (footerLines.length - 1) - rowInFooter
       cursorMove = upLines > 0
@@ -9725,6 +9749,12 @@ export class TuiApp {
 
     // 1. Floating overlay rows (z-index higher layer, floating over messages above input)
     this.floatingRows = topRows
+    if (this.inputRouter?.pasteStalled) {
+      this.floatingRows = [ANSI.amber + '  Waiting for paste · Ctrl+C to discard' + ANSI.reset]
+    } else if (this.activeBash?.output && !topRows.length && !bottomRows.length && !this.pendingApproval && !this.questionPanel) {
+      const tail = safe(this.activeBash.output.replace(/\r\n?/g, '\n')).trimEnd().split('\n').slice(-3)
+      this.floatingRows = tail.map(line => '  ' + ANSI.dim + truncateWidth(line.replace(/\t/g, '    '), columns - 2) + ANSI.reset)
+    }
 
     // 2. Input box top separator (with History indicator or Scroll-to-bottom indicator)
     let topRule
@@ -9839,11 +9869,13 @@ export class TuiApp {
     process.stdout.write(`\x1b[?25l\r${truncateAnsi(line, columns)}\x1b[K`)
   }
 
-  render() {
+  render({ deferProjection = false } = {}) {
     if (!this.terminalOpen || this.isCommittingScrollback) return
-    if (this.transcriptProjectionPending) {
+    // Input can reuse the current viewport. Its pending projection timer
+    // still owns the stream/durable update, even during continuous typing.
+    if (!deferProjection && this.transcriptProjectionPending) {
       this.reprojectDocument(true)
-    } else if (this.needsLiveProjection) {
+    } else if (!deferProjection && this.needsLiveProjection) {
       this.needsLiveProjection = false
       this.reprojectLiveStream(true)
     }
@@ -9854,7 +9886,10 @@ export class TuiApp {
     const columns = process.stdout.columns || 80
     const rows = process.stdout.rows || 24
     const footerLines = this.buildFooter(columns, rows)
-    const renderedFooterLines = footerLines.map((line) => truncateAnsi(line, columns))
+    const previousFooter = this.lastColumns === columns ? this.previousFooter : undefined
+    const renderedFooterLines = footerLines.map((line, index) =>
+      previousFooter?.[index] === line ? this.lastFooterLines[index] : truncateAnsi(line, columns))
+    this.previousFooter = footerLines
 
     this.lastFooterHeight = footerLines.length
     this.lastColumns = columns
@@ -9875,7 +9910,7 @@ export class TuiApp {
     if (overlayCaret || (this.caretRow !== undefined && this.inputTopInFooter !== undefined && !hasModalOverlay)) {
       cursorRow = overlayCaret
         ? this.overlayCaretRow
-        : this.inputTopInFooter + (this.caretRow - (this.inputWindowStart ?? 0))
+        : this.inputTopInFooter + this.caretRow
       cursorCol = overlayCaret ? this.overlayCaretCol : this.caretCol
       cursorVisible = true
       this.lastCursorRowInFooter = cursorRow
