@@ -16,7 +16,7 @@
 
 独立视口差分渲染，提供图片输入、划选回看、任务与 Plan 面板、行内审批和 Danger Guard 看门狗。
 
-[兼容性契约](HARNESS_COMPATIBILITY.md) · [变更日志](CHANGELOG.md)
+[兼容性契约](HARNESS_COMPATIBILITY.md) · [Hooks 接入](HOOKS.md) · [变更日志](CHANGELOG.md)
 
 </div>
 
@@ -316,7 +316,7 @@ src/
 └── index.js     TUI 控制器与终端事件循环
 ```
 
-Harness 接口适配情况见 [HARNESS_COMPATIBILITY.md](HARNESS_COMPATIBILITY.md)。
+Harness 接口适配情况见 [HARNESS_COMPATIBILITY.md](HARNESS_COMPATIBILITY.md)，原生事件与通知订阅接入见 [HOOKS.md](HOOKS.md)。
 
 ## 开发与验证
 
