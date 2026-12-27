@@ -386,7 +386,7 @@ export function renderDeleteConfirmModal(providerPanel, ANSI = defaultAnsi) {
     `  ${ANSI.coral}${ANSI.bold}DELETE PROVIDER · 删除提供方${ANSI.reset}`,
     '',
     `  Are you sure you want to delete ${ANSI.ink}${ANSI.bold}"${name}"${ANSI.reset} (${id})?`,
-    `  ${ANSI.dim}This will remove its configuration and stored API key.${ANSI.reset}`,
+    `  ${ANSI.dim}Removes the provider configuration and keeps the stored API key.${ANSI.reset}`,
     '',
     `  ${ANSI.coral}❯ Press [Enter] / [Y] / [D] to Confirm Delete${ANSI.reset}`,
     `    ${ANSI.dim}Press [Esc] / [N] to Cancel${ANSI.reset}`,

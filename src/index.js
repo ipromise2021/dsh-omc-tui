@@ -4607,7 +4607,7 @@ export class TuiApp {
     if (isCurrent()) this.scheduleRender()
   }
 
-  async openProviderPanel() {
+  async openProviderPanel(isCurrent = () => true) {
     try {
       const llm = this.llmService
       const providersList = llm?.listProviders?.() ?? []
@@ -4718,6 +4718,7 @@ export class TuiApp {
       const existingIds = new Set(resultProviders.map((p) => p.id))
       const presetCandidates = PRESET_PROVIDERS.filter((p) => !existingIds.has(p.id))
 
+      if (!isCurrent()) return
       this.providerPanel = {
         view: 'list',
         providers: resultProviders,
@@ -4962,7 +4963,7 @@ export class TuiApp {
     this.scheduleRender()
   }
 
-  async saveCatalogProvider(id, newKeyVal, defaultKeyRef) {
+  async saveCatalogProvider(id, newKeyVal, defaultKeyRef, isCurrent) {
     const panel = this.providerPanel
     const draft = panel.formDraft
     const credService = this.ctx.get('credentials')
@@ -5080,43 +5081,52 @@ export class TuiApp {
     }
 
     this.log('ok', `provider "${id}" updated · catalog defaults preserved where not overridden`, '/provider')
-    await this.openProviderPanel()
+    if (isCurrent()) await this.openProviderPanel(isCurrent)
   }
 
   async saveProviderForm() {
-    const draft = this.providerPanel?.formDraft
-    if (!draft) return
+    const panel = this.providerPanel
+    const draft = panel?.formDraft
+    if (!draft || this.providerMutationInFlight) return
     const id = (draft.id || '').trim().toLowerCase()
     if (!id || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id)) {
-      this.providerPanel.formError = 'Provider ID 格式错误 (需小写字母开头，支持小写字母/数字/短横线)'
+      panel.formError = 'Provider ID 格式错误 (需小写字母开头，支持小写字母/数字/短横线)'
       this.scheduleRender()
       return
     }
-    const catalogMode = Boolean(this.providerPanel?.catalogMode)
+    const catalogMode = Boolean(panel.catalogMode)
     const baseURL = (draft.baseURL || '').trim()
     const models = draft.models || []
     if (!catalogMode) {
       if (!baseURL) {
-        this.providerPanel.formError = 'Base URL 不能为空 (如: http://localhost:11434/v1)'
+        panel.formError = 'Base URL 不能为空 (如: http://localhost:11434/v1)'
         this.scheduleRender()
         return
       }
       if (models.length === 0) {
-        this.providerPanel.formError = '至少需要配置 1 个模型 ID (在 Models 中手动添加，或按 [F] 从官方拉取)'
+        panel.formError = '至少需要配置 1 个模型 ID (在 Models 中手动添加，或按 [F] 从官方拉取)'
         this.scheduleRender()
         return
       }
     }
 
-    this.message = `saving provider ${id}…`
-    this.scheduleRender()
+    const view = panel.view
+    const isCurrent = () => this.providerPanel === panel && panel.view === view && panel.formDraft === draft
+    const progress = `saving provider ${id}…`
+    this.providerMutationInFlight = true
 
     try {
+      this.message = progress
+      panel.formError = ''
+      this.scheduleRender()
       const defaultKeyRef = `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
       const newKeyVal = draft.apiKey?.trim()
       if (catalogMode) {
-        await TuiApp.prototype.saveCatalogProvider.call(this, id, newKeyVal, defaultKeyRef)
+        await TuiApp.prototype.saveCatalogProvider.call(this, id, newKeyVal, defaultKeyRef, isCurrent)
         return
+      }
+      if (typeof this.ctx.settings?.mutate !== 'function') {
+        throw new Error('设置服务不可用，无法保存 Provider 配置')
       }
       const isNewKey = Boolean(newKeyVal)
       const existingKeyRef = draft.existingKeyRef || (draft.hasStoredKey ? defaultKeyRef : undefined)
@@ -5126,7 +5136,7 @@ export class TuiApp {
       if (isNewKey) {
         const credService = this.ctx.get('credentials')
         if (!credService?.set) {
-          this.providerPanel.formError = '凭据服务 (credentials) 不可用，无法持久保存 API Key'
+          panel.formError = '凭据服务 (credentials) 不可用，无法持久保存 API Key'
           this.message = ''
           this.scheduleRender()
           return
@@ -5142,16 +5152,16 @@ export class TuiApp {
           }
         } catch {}
       }
-      if (!previousProfile && this.providerPanel?.originalRawProfile && this.providerPanel?.editingProvider?.id === id) {
-        previousProfile = this.providerPanel.originalRawProfile
+      if (!previousProfile && panel.originalRawProfile && panel.editingProvider?.id === id) {
+        previousProfile = panel.originalRawProfile
       }
 
       const isEditingExisting = Boolean(
-        this.providerPanel?.editingProvider?.id === id &&
-        (this.providerPanel?.editingProvider?.custom || this.providerPanel?.originalRawProfile)
+        panel.editingProvider?.id === id &&
+        (panel.editingProvider.custom || panel.originalRawProfile)
       )
       if (isEditingExisting && !previousProfile) {
-        this.providerPanel.formError = '无法读取原始 Provider 配置，已中止保存以防止丢失配置'
+        panel.formError = '无法读取原始 Provider 配置，已中止保存以防止丢失配置'
         this.scheduleRender()
         return
       }
@@ -5190,53 +5200,57 @@ export class TuiApp {
         delete profile.apiKeyEnv
       }
 
-      if (this.ctx.settings?.mutate) {
-        await TuiApp.prototype.mutateSettings.call(this, 'llm-pi-ai', [{ op: 'set', path: ['providers', id], value: profile }])
-      }
+      await TuiApp.prototype.mutateSettings.call(this, 'llm-pi-ai', [{ op: 'set', path: ['providers', id], value: profile }])
 
       if (isNewKey) {
         const credService = this.ctx.get('credentials')
         try {
           await credService.set(finalKeyRef, newKeyVal)
         } catch (credErr) {
-          if (this.ctx.settings?.mutate) {
-            const rollbackOp = previousProfile
-              ? { op: 'set', path: ['providers', id], value: previousProfile }
-              : { op: 'unset', path: ['providers', id] }
-            await TuiApp.prototype.mutateSettings.call(this, 'llm-pi-ai', [rollbackOp]).catch(() => {})
-          }
+          const rollbackOp = previousProfile
+            ? { op: 'set', path: ['providers', id], value: previousProfile }
+            : { op: 'unset', path: ['providers', id] }
+          await TuiApp.prototype.mutateSettings.call(this, 'llm-pi-ai', [rollbackOp]).catch(() => {})
           throw credErr
         }
       }
 
       this.log('ok', `provider "${id}" saved (${models.length} models) · ready in /model`, '/provider')
-      await this.openProviderPanel()
+      if (isCurrent()) await this.openProviderPanel(isCurrent)
     } catch (error) {
-      this.providerPanel.formError = error instanceof Error ? error.message : String(error)
+      const message = error instanceof Error ? error.message : String(error)
+      if (isCurrent()) panel.formError = message
+      else this.log('error', message, '/provider')
+    } finally {
+      this.providerMutationInFlight = false
+      if (this.message === progress) this.message = ''
       this.scheduleRender()
     }
   }
 
   async confirmDeleteProvider() {
-    const target = this.providerPanel?.deleteTarget
-    if (!target) return
+    const panel = this.providerPanel
+    const target = panel?.deleteTarget
+    if (!target || this.providerMutationInFlight) return
     const id = target.id
-    this.message = `deleting provider ${id}…`
-    this.scheduleRender()
+    const view = panel.view
+    const isCurrent = () => this.providerPanel === panel && panel.view === view && panel.deleteTarget === target
+    const progress = `deleting provider ${id}…`
+    this.providerMutationInFlight = true
 
     try {
-      if (this.ctx.settings?.mutate) {
-        await TuiApp.prototype.mutateSettings.call(this, 'llm-pi-ai', [{ op: 'unset', path: ['providers', id] }])
-      }
-      const keyRef = `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
-      if (this.ctx.get('credentials')?.unset) {
-        await this.ctx.get('credentials').unset(keyRef)
-      }
+      this.message = progress
+      this.scheduleRender()
+      await TuiApp.prototype.mutateSettings.call(this, 'llm-pi-ai', [{ op: 'unset', path: ['providers', id] }])
+      // Harness credentials can be shared across profiles and routes.
       this.log('ok', `provider "${id}" removed`, '/provider')
-      await this.openProviderPanel()
+      if (isCurrent()) await this.openProviderPanel(isCurrent)
     } catch (error) {
       this.log('error', error instanceof Error ? error.message : String(error), '/provider')
-      this.providerPanel.view = 'list'
+      if (isCurrent()) panel.view = 'list'
+    } finally {
+      this.providerMutationInFlight = false
+      if (this.message === progress) this.message = ''
       this.scheduleRender()
     }
   }
@@ -6234,6 +6248,7 @@ export class TuiApp {
       this.disposers.push(service.events.subscribe({ owners: 'all' }, (event) => {
         const owner = event.owner ?? event.job?.owner
         if (owner !== undefined && owner !== this.agent?.id) return
+        if (event.job?.attached === true) return
         if (event.type === 'output') {
           if (this.jobPanel?.outputJobId === event.id && this.selectedJob()?.id === event.id) {
             void this.readSelectedJob()
@@ -6358,13 +6373,14 @@ export class TuiApp {
     }
   }
 
-  jobSnapshots() {
+  jobSnapshots({ includeAttached = false } = {}) {
     let remote = []
     try {
       const service = this.jobsService
       remote = service?.list?.(jobCaller(service, this.agent)) ?? []
     } catch {}
     const normalizedRemote = (Array.isArray(remote) ? remote : [])
+      .filter((job) => includeAttached || job?.attached !== true)
       .map((job) => this.normalizeJobSnapshot(job))
       .filter(Boolean)
     const local = (this.localBackgroundJobs ?? []).map((job) => ({
@@ -6437,8 +6453,9 @@ export class TuiApp {
   }
 
   runningExitJobs() {
-    const jobs = this.jobSnapshots().filter(isRunningJob)
-    if (this.agent?.status === 'running') {
+    const agentRunning = this.agent?.status === 'running'
+    const jobs = this.jobSnapshots({ includeAttached: !agentRunning }).filter(isRunningJob)
+    if (agentRunning) {
       jobs.push({
         id: 'current-agent-turn',
         kind: 'agent',
@@ -6537,7 +6554,8 @@ export class TuiApp {
     if (this.activeBash) localJobs.push(this.activeBash)
     localJobs.push(...(this.localBackgroundJobs ?? []))
     const localIds = new Set(localJobs.map((job) => String(job.id)))
-    const remoteJobs = this.jobSnapshots().filter((job) => isRunningJob(job) && !localIds.has(String(job.id)))
+    const remoteJobs = this.jobSnapshots({ includeAttached: true })
+      .filter((job) => isRunningJob(job) && !localIds.has(String(job.id)))
     const stopLocal = localJobs.map((job) => this.stopLocalJob(job))
     const service = this.jobsService
     const caller = jobCaller(service, this.agent)

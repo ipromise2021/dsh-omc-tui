@@ -6257,13 +6257,12 @@ inertDispose()
   assert.equal(chunkApp.streaming.text, 'hello world', 'unknown frames are ignored')
 }
 
-// ── CR-086: credential writes use the positional set/unset contract ───────
+// ── CR-086: credential writes use the positional set contract ───────
 {
   const calls = []
   const inheritedKey = process.env.POSITIONAL_PROVIDER_API_KEY
   const credentials = {
-    set: async (ref, value) => { calls.push(['set', ref, value]) },
-    unset: async (ref) => { calls.push(['unset', ref]) }
+    set: async (ref, value) => { calls.push(['set', ref, value]) }
   }
   const credApp = {
     providerPanel: {
@@ -6287,19 +6286,90 @@ inertDispose()
   assert.deepEqual(calls, [['set', 'POSITIONAL_PROVIDER_API_KEY', 'secret_value']], 'credentials.set receives (ref, value) positionally')
   assert.equal(credApp.providerPanel.formError, '', 'saving with a key reports no error')
   assert.equal(process.env.POSITIONAL_PROVIDER_API_KEY, inheritedKey, 'managed credential writes must not change inherited environment')
+}
 
-  calls.length = 0
-  const deleteApp = {
-    providerPanel: { deleteTarget: { id: 'positional-provider' } },
-    message: '',
-    ctx: { settings: { mutate: async () => {} }, get: (name) => (name === 'credentials' ? credentials : undefined) },
-    log() {},
-    openProviderPanel: async () => {},
-    scheduleRender() {}
+// Removing a route leaves credentials available to other routes and profiles.
+{
+  // Different profiles can share the same credential store.
+  for (const apiKeyEnv of ['SHARED_API_KEY', undefined]) {
+    const profiles = {
+      primary: { apiKeyEnv },
+      secondary: { apiKeyEnv: 'PRIMARY_API_KEY' }
+    }
+    const refs = new Set(['SHARED_API_KEY', 'PRIMARY_API_KEY'])
+    const app = Object.assign(Object.create(TuiApp.prototype), {
+      providerPanel: { deleteTarget: { id: 'primary', apiKeyEnv } },
+      ctx: {
+        settings: { mutate: async ({ ops: [op] }) => { delete profiles[op.path[1]] } },
+        get: () => ({ unset: async (ref) => { refs.delete(ref) } })
+      },
+      log() {},
+      async openProviderPanel() {},
+      scheduleRender() {}
+    })
+    await app.confirmDeleteProvider()
+    assert.equal(profiles.primary, undefined)
+    assert.equal(profiles.secondary.apiKeyEnv, 'PRIMARY_API_KEY')
+    assert.deepEqual([...refs], ['SHARED_API_KEY', 'PRIMARY_API_KEY'], 'deleting a route preserves stored credentials')
   }
-  await TuiApp.prototype.confirmDeleteProvider.call(deleteApp)
-  assert.deepEqual(calls, [['unset', 'POSITIONAL_PROVIDER_API_KEY']], 'credentials.unset receives the ref positionally')
-  assert.equal(process.env.POSITIONAL_PROVIDER_API_KEY, inheritedKey, 'removing managed credentials must preserve environment fallback')
+}
+
+// Provider writes require settings and must release the panel safely after Escape.
+{
+  const logs = []
+  const credentials = {
+    set: () => assert.fail('must not write credentials without settings'),
+    unset: () => assert.fail('must not remove credentials without settings')
+  }
+  const app = Object.assign(Object.create(TuiApp.prototype), {
+    ctx: { get: () => credentials },
+    providerPanel: {
+      view: 'form',
+      formDraft: {
+        id: 'provider-fixture',
+        baseURL: 'https://example.invalid/v1',
+        models: [{ id: 'model' }],
+        apiKey: 'fixture'
+      }
+    },
+    log: (level, message) => logs.push({ level, message }),
+    openProviderPanel: () => assert.fail('must not reopen a dismissed panel'),
+    scheduleRender() {}
+  })
+  const panel = app.providerPanel
+  await app.saveProviderForm()
+  assert.match(panel.formError, /设置服务不可用/)
+  panel.deleteTarget = { id: panel.formDraft.id }
+  await app.confirmDeleteProvider()
+  assert.deepEqual(logs.map(({ level }) => level), ['error'])
+
+  const rejected = Promise.withResolvers()
+  let mutations = 0
+  app.ctx.settings = { mutate: () => { mutations += 1; return rejected.promise } }
+  panel.view = 'form'
+  const saving = app.saveProviderForm()
+  await app.saveProviderForm()
+  assert.equal(mutations, 1, 'a second save cannot overlap the first mutation')
+  app.handleProviderInput('\x1b')
+  app.handleProviderInput('\x1b')
+  rejected.reject(new Error('settings write failed'))
+  await saving
+  assert.equal(app.providerPanel, undefined)
+  assert.equal(logs.at(-1).message, 'settings write failed')
+  assert.equal(app.message, '')
+
+  const committed = Promise.withResolvers()
+  app.ctx.settings.mutate = () => committed.promise
+  app.ctx.get = () => undefined
+  panel.view = 'delete-confirm'
+  app.providerPanel = panel
+  const deleting = app.confirmDeleteProvider()
+  app.handleProviderInput('\x1b')
+  app.handleProviderInput('\x1b')
+  committed.resolve()
+  await deleting
+  assert.equal(app.providerPanel, undefined)
+  assert.equal(logs.at(-1).level, 'ok')
 }
 
 // ── CR-087: model discovery uses the positional contract and keeps the probe ─

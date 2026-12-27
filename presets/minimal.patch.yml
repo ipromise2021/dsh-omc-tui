@@ -6,6 +6,10 @@
         id: minimal
         order: 3
         plugins:
+          - id: legacy-preset-tools
+            name: 'dsh-omc-tui/legacy-preset-tools'
+            config:
+              hideListAgents: true
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:

@@ -261,6 +261,8 @@ npx --yes @deepseek-ai/dsh@0.3.0-rc.5 --profile tui
 
 内置 Provider 只写入你修改的 Key、显示名或显式模型覆盖，未覆盖的 Base URL、协议和内置目录继续由 DSH 管理；在模型列表管理器中按 `R` 可清除显式覆盖并恢复内置目录。远端列表里不在当前 DSH 内置目录中的模型会标记为 `[new]` 且默认不勾选，多协议内置 Provider 使用这些新 ID 通常需要升级 DSH。修改后按 `Ctrl+S` 保存，再通过 `/model` 选择模型。
 
+删除 Provider 只移除路由配置，已保存的 API Key 仍可供其他路由和 Profile 使用。
+
 ### 权限审批
 
 `workspace-write` 允许修改会话工作目录内的文件；目录外的修改等操作仍可能申请 `danger-full-access`。审批应以实际申请的权限为准：第一项仅允许本次操作，后续新操作可能再次询问；第二项将申请的档位通过 Harness 官方 API 保存到发起请求的会话。`danger-full-access` 会关闭该会话的沙箱限制和审批询问，请根据所需范围选择。

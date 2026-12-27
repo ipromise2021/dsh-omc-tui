@@ -36,8 +36,20 @@ async function createHarness(t, service) {
     const agent = { id, session: await createSession(ctx, id), status: 'idle' }
     const scope = createScope(ctx, agent)
     agent.ctx = scope.ctx
-    await ctx.agents.register(agent)
-    return { agent, dispose: scope.dispose }
+    let detach
+    if (typeof ctx.agents.register === 'function') {
+      await ctx.agents.register(agent)
+    } else {
+      detach = ctx.agents.enter(agent)
+      await ctx.agents.announce(agent, 'startup')
+    }
+    return {
+      agent,
+      dispose: async () => {
+        detach?.()
+        await scope.dispose()
+      }
+    }
   }
   const app = Object.assign(Object.create(TuiApp.prototype), {
     ctx,
@@ -128,6 +140,39 @@ test('Backgrounded terminal shell registers under the active Harness session and
   const [snapshot] = ctx.jobs.list(app.agent.id)
   assert.equal(snapshot?.id, shell.id)
   assert.equal(ctx.jobs.readAt(shell.id, 0, app.agent.id).chunks.map(({ text }) => text).join(''), 'before\nafter\n')
+})
+
+test('Attached foreground jobs stay hidden in the real Jobs registry until detached', jobsTestOptions, async (t) => {
+  const { ctx, app, createAgent } = await createHarness(t, LocalJobs)
+  if (typeof ctx.jobs.detach !== 'function') return t.skip('runtime has no attached foreground jobs')
+  app.agent = (await createAgent('attached-owner')).agent
+  ctx.jobs.attachController('test producer controller')
+  app.installJobsEvents()
+  app.openJobsPanel()
+  const done = Promise.withResolvers()
+  const id = ctx.jobs.start({
+    kind: 'bash',
+    label: 'foreground sleep',
+    owner: app.agent.id,
+    attached: true,
+    run() {
+      return { done: done.promise, cancel() { done.resolve({ status: 'killed' }) } }
+    },
+  })
+
+  assert.deepEqual(app.jobSnapshots().map((job) => job.id), [])
+  assert.deepEqual(app.jobPanel.entries.map((job) => job.id), [])
+  assert.deepEqual(app.recentUsage().jobs.map((job) => job.id), [])
+
+  ctx.jobs.detach(id, app.agent.id)
+  assert.deepEqual(app.jobSnapshots().map((job) => job.id), [id])
+  assert.deepEqual(app.jobPanel.entries.map((job) => job.id), [id])
+  assert.deepEqual(app.recentUsage().jobs.map((job) => job.id), [id])
+
+  done.resolve({ status: 'completed' })
+  await ctx.jobs.wait(id, 100, app.agent.id)
+  assert.equal(app.jobPanel.entries.length, 1)
+  assert.equal(app.jobPanel.entries[0].status, 'completed')
 })
 
 test('Questions follow the active Agent across a session switch', questionsTestOptions, async (t) => {

@@ -117,7 +117,10 @@ class MockAdapter {
     }
     if (queuePrompt === 'smoke-ptc') {
       if (!this.awaitingToolResult) {
-        const args = JSON.stringify({ code: 'console.log("PTC_RUNTIME_OK_482")', description: 'Verify PTC runtime execution' })
+        const args = JSON.stringify({
+          code: 'console.log(Object.hasOwn(tools, "workflow") ? "PTC_LEAKED_WORKFLOW" : "PTC_RUNTIME_OK_482")',
+          description: 'Verify PTC runtime execution and tool isolation'
+        })
         yield { type: 'block-start', index: 0, blockType: 'tool-call' }
         yield { type: 'tool-call-delta', index: 0, id: 'ptc-smoke-1', name: 'run_code', argumentsDelta: args }
         yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'ptc-smoke-1', name: 'run_code', arguments: args } }

@@ -104,10 +104,17 @@
                   toolName: subagent_fork
               - id: workflow-ptc
                 name: '@deepseek-ai/dsh-workflow-ptc'
+                disabled: &workflow-unavailable !!js >-
+                  (() => {
+                    const require = process.getBuiltinModule('node:module').createRequire(process.getBuiltinModule('node:fs').realpathSync(process.argv[1]))
+                    const dependencies = require('@deepseek-ai/dsh-base/package.json').dependencies
+                    return !dependencies?.['@deepseek-ai/dsh-workflow-ptc'] || !dependencies?.['@deepseek-ai/dsh-tool-workflow']
+                  })()
                 config:
                   provider: spawn
               - id: tool-workflow
                 name: '@deepseek-ai/dsh-tool-workflow'
+                disabled: *workflow-unavailable
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo

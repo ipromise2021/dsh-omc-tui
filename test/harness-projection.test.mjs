@@ -55,6 +55,46 @@ test('a shell timeout reports a background handoff in live and restored activity
   assert.deepEqual(app.recentUsage().toolDetails, ['✓ Read'])
 })
 
+test('attached foreground jobs enter the TUI roster only after detaching', async () => {
+  const foreground = { id: 'bash-1', kind: 'bash', status: 'running', attached: true }
+  const background = { id: 'bash-2', kind: 'bash', status: 'running' }
+  const killed = []
+  let listener
+  let refreshes = 0
+  const service = {
+    list: () => [foreground, background],
+    events: {
+      subscribe(_, handle) {
+        listener = handle
+        return () => {}
+      }
+    },
+    kill: (id) => killed.push(id)
+  }
+  const app = Object.assign(Object.create(TuiApp.prototype), {
+    ctx: { get: (name) => name === 'jobs' ? service : undefined },
+    disposers: [],
+    streaming: {},
+    agent: { status: 'running', cancel() {} },
+    jobPanel: {},
+    refreshJobsPanel() { refreshes += 1 },
+    ensureJobStatusTimer() {}
+  })
+
+  app.installJobsEvents()
+  listener({ type: 'registered', job: foreground })
+  assert.equal(refreshes, 0)
+  assert.deepEqual(app.jobSnapshots().map(({ id }) => id), ['bash-2'])
+  assert.deepEqual(app.runningExitJobs().map(({ id }) => id), ['bash-2', 'current-agent-turn'])
+  await app.stopRunningJobs()
+  assert.deepEqual(killed, ['bash-1', 'bash-2'])
+
+  delete foreground.attached
+  listener({ type: 'detached', job: foreground })
+  assert.equal(refreshes, 1)
+  assert.deepEqual(app.jobSnapshots().map(({ id }) => id), ['bash-1', 'bash-2'])
+})
+
 test('effective permissions supersede a stale preset on replay and on live policy changes', () => {
   const events = [{ type: 'permission/preset', data: { preset: 'workspace-write' } }]
   const session = { snapshotEvents: () => events }

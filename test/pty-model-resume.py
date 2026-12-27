@@ -200,6 +200,10 @@ try:
         clean = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', terminal.output[start:]).decode('utf-8', 'replace')
         tools = set(re.findall(r'catalog-tool:([\w-]+)', clean))
         assert tools, preset + ' exposed no tools'
+        legacy_workflow = os.environ.get('DSH_TEST_LEGACY_WORKFLOW')
+        if legacy_workflow is not None:
+            expected = legacy_workflow == '1' and preset in ('standard', 'cordis')
+            assert ('workflow' in tools) == expected, f'{preset} unexpected Workflow visibility: {tools}'
         if preset == 'minimal':
             assert {'bash', 'read_image'} <= tools, 'minimal lost its shell/image tools: ' + repr(tools)
             assert not ({'read', 'write', 'edit', 'subagent', 'subagent_fork', 'list_subagent_models',

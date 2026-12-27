@@ -8,7 +8,7 @@
 2. 业务写入走官方 API：不要由 TUI 直接篡改 session log、权限状态、模型状态或 Harness 配置文件。
 3. durable event 是可重放状态的依据：恢复会话时，应由事件重建 UI，而不是使用未持久化的内存缓存猜测状态。
 4. 可选服务须 capability-detect：服务未挂载时显示明确提示或关闭该入口，不能静默伪造结果。
-5. Harness 仍为 developer preview。源码的 peer 依赖支持 `^0.2.1-rc.2 || ^0.2.2-rc.3 || ^0.2.3-alpha.2 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.5`，Cordis 范围另包含 `^4.2.0-alpha.1`。实际运行时验证范围见下文。Session V4 的迁移由 Harness 负责，TUI 经 `readEvents()`、`snapshotEvents()` 和 `sessionQuery` 投影。工具失败兼容读取 `message.isError`、`error.info` 与旧版 `error.reason`，持久化生命周期由 `ctx.agents.create/resume()` 返回的 handle 管理。每次升级后，仍须复核 patch、注入服务、命令签名、事件 payload，并运行真实 Profile 的图片与 PTY 回归。
+5. Harness 仍为 developer preview。源码的 peer 依赖支持 `^0.2.1-rc.2 || ^0.2.2-rc.3 || ^0.2.3-alpha.2 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.5 || 0.4.0-rc.1`，Cordis 范围另包含 `^4.2.0-alpha.1`。实际运行时验证范围见下文。Session V4 的迁移由 Harness 负责，TUI 经 `readEvents()`、`snapshotEvents()` 和 `sessionQuery` 投影。工具失败兼容读取 `message.isError`、`error.info` 与旧版 `error.reason`，持久化生命周期由 `ctx.agents.create/resume()` 返回的 handle 管理。每次升级后，仍须复核 patch、注入服务、命令签名、事件 payload，并运行真实 Profile 的图片与 PTY 回归。
 
 ## 已适配的 Harness 能力
 
@@ -29,7 +29,7 @@
 | 图片命令 | `ctx.commands` + `ctx.attachments` | 以新版 `execute(agent, line, images, signal)` 传递 `/goal`、官方 `/plan` 等命令图片附件；准入失败保留 composer draft |
 | TUI 设置 | `ctx.settings` / settings-file | `dsh-omc-tui` namespace，主题与输入历史偏好持久化到 `$DSH_HOME/settings.yaml` |
 | 会话当前目录 | `ctx.workingDirectory` | `get(session)` 读取；新版 `workspace-root/change` 和旧版 `working-directory/change` 均驱动技能、Git、文件菜单和 Shell 历史刷新。文件、Shell 与显示使用当前目录，immutable header 仅表示原始项目 |
-| Provider 凭据 | `ctx.credentials` | `describe(ref)` 查询是否配置，`set(ref, value)` / `unset(ref)` 写入官方存储；不把托管密钥复制到进程环境，也不删除继承的环境变量 |
+| Provider 凭据 | `ctx.credentials` | `describe(ref)` 查询是否配置，`set(ref, value)` 写入官方存储。删除 Provider 只撤销路由配置，共用凭据仍可供其他路由和 Profile 使用 |
 
 `0.2.1-rc.2` 的 Standard/PTC/Cordis 使用官方时间上下文与托管子 Agent，不再声明 `backgroundMode`。Minimal 按官方定义挂载仅图片读取的 `tool-fs` 与独立压缩组。Web 的自动化工具依赖 Web Host，本 TUI 不挂载该工具；`tool-ralph` 已从 base 移除，TUI 不再 patch 该 entry。提示词不再引用 `{{cwd}}`，无 Preset 的旁路 Agent 也通过官方 working-directory context 接收当前目录。Shell 历史按实际执行目录存储，目录切换后重新加载，恢复列表的项目归组仍使用创建时的 header。
 
@@ -38,6 +38,27 @@
 Reasoning effort 必须来自具体模型的 `reasoning.efforts` 元数据。官方适配器可直接提供能力；第三方中转或本地反向代理无法暴露该元数据时，由用户在 `models[].reasoningEfforts` 中声明选择 ID 到网关值的映射。元数据缺失时使用 Provider 默认行为，TUI 显示 `PROVIDER`，不生成或发送猜测档位；能力查询本身失败时则显示真实诊断。
 
 用户确认 effort 后，TUI 将当前 provider、model 与规范化 effort ID 作为一份完整选择交给 `agentDefaultModel.saveSelection()`。内存状态只在 Harness 设置写入成功后更新，因此新会话可通过 `currentSelection()` 恢复相同档位，写入失败也不会造成界面状态与持久化配置分叉。直接命令输入必须先匹配当前模型声明的 effort；无效值不会持久化。选择不支持 reasoning effort 的模型时，通过省略 `reasoningEffort` 的完整保存清除旧覆盖值。
+
+## DSH 0.4.0-rc.1 适配（未发布）
+
+npm 的 `latest` 仍是 `0.3.0-rc.5`，`0.4.0-rc.1` 在 `next`。日常使用以 `0.3.0-rc.5` 为基线。
+
+- **Preset 装配**　Standard 和 Cordis 在 `rc.5` 保留 Workflow，`0.4.0-rc.1` 跳过已移除的插件。PTC 和 Minimal 通过官方 `tools.restrict()` 屏蔽旧 Base 声明的全局 `workflow`，Minimal 也屏蔽旧版的独立 `list_agents`。
+- **任务投影**　`0.4.0-rc.1` 先以 `attached: true` 登记前台 Shell，超时后经 `detached` 转入后台。`/jobs`、状态栏计数和事件刷新都排除 `attached` 任务，与官方 `job-controller/rows.ts` 一致。退出确认和退出清理仍包含前台任务，避免遗留进程。
+- **`/provider`**　删除通过官方设置接口移除路由配置。API Key 保存在 DSH 的共用凭据存储，其他路由或 Profile 仍可引用。设置服务不可用时，保存和删除均报错。关闭面板后，后续失败记录为一条错误，进行中的写入会阻止重复提交。
+- **压缩**　`0.4.0-rc.1` 的 `compaction-basic` 默认 `thresholdRatio 0.9`、`headroomTokens 32768`，计算阈值时不再扣除输出上限。TUI Profile 仍显式设置 `thresholdRatio: 0.8`，因此比官方默认更早压缩，但也不是 `rc.5` 的原阈值。TUI 只投影 `compaction/*` 事件，不改变压缩行为。
+
+在 macOS、Node.js `24.22.3` 上验证（隔离运行时与 `DSH_HOME`，模型响应为本地 mock）：
+
+| 检查 | `0.4.0-rc.1` | `0.3.0-rc.5` |
+| --- | --- | --- |
+| `test:harness` | 10/10，含真实 `LocalJobRegistry` 的 attached → detached | 9/9，attached 用例按能力跳过 |
+| `--dump-config` 与默认配置启动、退出 | 通过 | 通过 |
+| PTY 八组（含提问超时与作答、PTC、四 preset 工具目录） | 8/8，Standard/Cordis 无 `workflow` | 8/8，Standard/Cordis 保留 `workflow` |
+| 跨版本恢复 | `rc.5` 生成的会话在 `0.4.0-rc.1` 通过 `/resume`、`-c`、模型、effort 和图片路由 | — |
+| 真实 Bash 超时与手动压缩 | Bash 超时后的状态栏、`/jobs` 完成状态及会话恢复通过，`/compact` 成功生成检查点 | 见下节 |
+
+未覆盖：`0.4.0-rc.1` 自动压力压缩的真实触发、多目录工作区与会话全文搜索。PTY 需在宿主沙箱外运行，否则 `sandbox-exec` 无法嵌套，PTC 会失败。
 
 ## DSH 0.3.0-rc.5 适配（TUI v0.2.20-rc.2）
 

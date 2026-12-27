@@ -6,6 +6,8 @@
         id: ptc
         order: 2
         plugins:
+          - id: legacy-preset-tools
+            name: 'dsh-omc-tui/legacy-preset-tools'
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
@@ -100,14 +102,6 @@
                 config:
                   provider: fork
                   toolName: subagent_fork
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                disabled: true
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
-                disabled: true
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo
