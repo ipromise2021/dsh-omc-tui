@@ -57,7 +57,7 @@ const PASTE_MAX_DURATION_MS = 5 * 60_000
 // release the introducer and let the whole payload self-insert as text. 150ms
 // covers the documented VS Code idle split without delaying real keys, and the
 // app maps neither combination.
-const BOUNDED_ESCAPE_PREFIX = /^(?:\x1b|\x1bO|\x1b\]|\x1bP|\x1b\x1b(?:\x1b?\[[0-9;]*)?)$/
+const BOUNDED_ESCAPE_PREFIX = /^(?:\x1b|\x1bO|\x1b_|\x1b\]|\x1bP|\x1b\x1b(?:\x1b?\[[0-9;]*)?)$/
 
 export class InputRouter {
   constructor(options = {}) {
@@ -238,6 +238,7 @@ export class InputRouter {
       if (startsPaste || partialPasteStart) {
         this.pasteOrigin = (i === 0 ? pendingPasteOrigin : undefined) ?? {
           agent: this.app?.agent,
+          images: this.app?.pendingImages,
           question: this.app?.questionPanel
         }
         if (!startsPaste) {
@@ -268,6 +269,18 @@ export class InputRouter {
       // 3. Escape sequence handling & incomplete tail buffering
       if (str[i] === '\x1b') {
         const tail = str.slice(i)
+
+        // Consume images at the current cursor, after any preceding keystrokes.
+        if (this.app?.handleImageInput && (tail.startsWith('\x1b]1337;') || tail.startsWith('\x1b_G'))) {
+          const draft = i === 0 ? pendingPasteOrigin?.images : undefined
+          str = this.app.handleImageInput(tail, draft)
+          i = 0
+          continue
+        }
+
+        if ('\x1b]1337;'.startsWith(tail) || tail === '\x1b_') {
+          this.pasteOrigin = (i === 0 ? pendingPasteOrigin : undefined) ?? { images: this.app?.pendingImages }
+        }
 
         // SGR Mouse Protocol: \x1b[<Cb;Cx;Cy(M|m). VS Code can split the
         // leading Escape into an earlier stdin chunk after the terminal has
@@ -416,7 +429,7 @@ export class InputRouter {
         // Escape, Alt+O, Alt+] and Alt+P are single keys, so an expired prefix
         // flushes as one token; everything else (notably a double Escape) keeps
         // the original character-by-character delivery.
-        if (buf === '\x1b' || buf === '\x1bO' || buf === '\x1b]' || buf === '\x1bP') {
+        if (buf === '\x1b' || buf === '\x1bO' || buf === '\x1b]' || buf === '\x1b_' || buf === '\x1bP') {
           // A delayed Escape must not cancel a replacement question.
           if (buf !== '\x1b' || this.matchesInputOwner(origin)) this.app?.handleToken?.(buf)
           if (buf === '\x1b') {

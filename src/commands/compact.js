@@ -93,7 +93,7 @@ export async function handleCompact(app, line) {
     app.statusRowsCache = null
     app.refreshContextTokens?.()
 
-    if (result?.kind === 'success' || result?.text) {
+    if (result?.kind === 'success' || (!result?.kind && result?.text)) {
       const text = safe(String(result.text ?? 'Conversation compacted successfully'))
       if (text.includes('could not produce a useful summary') || text.includes('conversation is unchanged')) {
         const summaryLines = [

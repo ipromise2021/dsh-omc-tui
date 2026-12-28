@@ -796,6 +796,8 @@ staleImageParser.lastActivity = Date.now() - 48 * 60 * 60 * 1000
 const recoveredImageInput = []
 const staleImageInputApp = {
   imageParser: staleImageParser,
+  handleImageInput: TuiApp.prototype.handleImageInput,
+  finishImageInput: TuiApp.prototype.finishImageInput,
   stdinDecoder: new StringDecoder('utf8'),
   inputRouter: { processInput(value) { recoveredImageInput.push(value) } },
   handleInput: TuiApp.prototype.handleInput,

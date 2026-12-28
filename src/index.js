@@ -582,6 +582,7 @@ export class TuiApp {
     this.questionPanel = undefined
     this.questionHandlerDispose = undefined
     this.pendingImages = [] // ImageDraft[] waiting for the next submit
+    this.imageReads = new Set()
     this.cachedModelEntries = undefined // Cached official model catalog entries for capability lookup
     this.imageAttachments = new Map() // attachment ID -> Harness image reference for analyze_image
     this.imageParser = new ImageParser()
@@ -1208,6 +1209,7 @@ export class TuiApp {
     if (this.stopPromise) return this.stopPromise
     this.stopPromise = (async () => {
       this.clearPromptSuggestion()
+      for (const controller of this.commandControllers ?? []) controller.abort()
       try {
         await this.stopRunningJobs()
       } catch (error) {
@@ -2529,7 +2531,19 @@ export class TuiApp {
     return { text: parts.join(''), missing }
   }
 
+  async trackImageRead(task) {
+    this.imageReads.add(task)
+    try {
+      return await task
+    } finally {
+      this.imageReads.delete(task)
+    }
+  }
+
   async acceptImage(image) {
+    const draft = this.pendingImages
+    const agent = this.agent
+    const stale = () => agent !== this.agent || draft !== this.pendingImages
     let data = image.data ? Buffer.from(image.data) : undefined
     let mediaType = image.mediaType || (data && data[0] === 0xff && data[1] === 0xd8 ? 'image/jpeg' : 'image/png')
     let filePath = image.filePath || image.path
@@ -2541,6 +2555,7 @@ export class TuiApp {
     if (data && (width > MAX_SAFE_IMAGE_PIXELS || height > MAX_SAFE_IMAGE_PIXELS)) {
       try {
         const downscaled = await downscaleImageBuffer(data, mediaType, MAX_SAFE_IMAGE_PIXELS)
+        if (stale()) return
         if (downscaled?.data && (downscaled.data.length !== data.length || downscaled.dimensions?.width !== dimensions?.width)) {
           data = downscaled.data
           mediaType = downscaled.mediaType || mediaType
@@ -2572,10 +2587,12 @@ export class TuiApp {
       try {
         await attachments.validateImage(candidate)
       } catch (error) {
+        if (stale()) return
         const msg = error instanceof Error ? error.message : String(error)
         if (/pixel limit|exceeds.*pixel|dimension/i.test(msg) && data) {
           try {
             const fallback = await downscaleImageBuffer(data, mediaType, 1568)
+            if (stale()) return
             if (fallback?.data && (fallback.data.length !== data.length || fallback.dimensions?.width !== dimensions?.width)) {
               data = fallback.data
               mediaType = fallback.mediaType || mediaType
@@ -2594,6 +2611,7 @@ export class TuiApp {
               throw error
             }
           } catch (retryError) {
+            if (stale()) return
             this.log('error', retryError instanceof Error ? retryError.message : String(retryError), 'Cmd+V')
             this.scheduleRender()
             return
@@ -2613,7 +2631,8 @@ export class TuiApp {
     const effectiveWidth = dimensions?.width ?? image.width
     const effectiveHeight = dimensions?.height ?? image.height
 
-    this.pendingImages.push({
+    if (stale()) return
+    draft.push({
       data,
       base64,
       name: image.name || 'clipboard.png',
@@ -2627,7 +2646,12 @@ export class TuiApp {
     this.scheduleRender()
   }
 
-  async tryPasteClipboardImage() {
+  tryPasteClipboardImage() {
+    return this.trackImageRead(this.readClipboardImage())
+  }
+
+  async readClipboardImage() {
+    const draft = this.pendingImages
     this.lastClipboardImagePasteError = undefined
     if (process.platform !== 'darwin') {
       this.lastClipboardImagePasteError = 'system clipboard image paste is currently supported on macOS only'
@@ -2683,6 +2707,7 @@ export class TuiApp {
               // retain original data; acceptImage will validate and report a precise error if needed
             }
           }
+          if (draft !== this.pendingImages) return false
           if (data && data.length > 0) {
             await this.acceptImage({
               data,
@@ -2894,7 +2919,15 @@ export class TuiApp {
         reject,
         abortCleanup: undefined
       }
+      panel.agent = this.agent
+      panel.draft = {
+        input: this.input, cursor: this.cursor, selection: this.selection,
+        pastedTexts: this.pastedTexts, pastedTextCounter: this.pastedTextCounter,
+        pasteFolded: this.pasteFolded, menu: this.menu
+      }
       this.questionPanel = panel
+      this.selection = this.pastedTexts = this.pasteFolded = this.menu = undefined
+      this.pastedTextCounter = 0
       this.input = ''
       this.cursor = 0
       if (signal) {
@@ -2959,6 +2992,7 @@ export class TuiApp {
     this.questionPanel = undefined
     this.input = ''
     this.cursor = 0
+    if (panel.agent === this.agent && panel.draft) Object.assign(this, panel.draft)
     panel.abortCleanup?.()
     panel.timeoutCleanup?.()
     if (error) panel.reject(error)
@@ -3377,6 +3411,11 @@ export class TuiApp {
 
   submit() {
     if (!this.agent) return
+    if (this.imageReads?.size) {
+      this.log('ok', '图片处理中，草稿已保留。请在图片加载完成后再次按 Enter。', 'paste')
+      this.scheduleRender()
+      return
+    }
     this.clearPromptSuggestion?.()
     this.clearShellCompletion?.()
     if (this.compacting || this.autoCompactTimer) {
@@ -3567,147 +3606,161 @@ export class TuiApp {
     return true
   }
 
-  async submitUserMessage(prompt, content = [], images = [], queuedSubmission) {
+  async submitUserMessage(prompt, content = [], images = [], queuedSubmission, source = 'user') {
     const sessionAgent = this.agent
-    let text = prompt
-    let missing = []
+    const previous = this.submissionTail
+    const turn = Promise.withResolvers()
+    this.submissionTail = turn.promise
     try {
-      const expanded = await this.expandFileReferences(prompt)
-      text = expanded.text
-      missing = expanded.missing
-    } catch (error) {
-      if (queuedSubmission?.cancelled) return
-      this.queuedSubmissions = (this.queuedSubmissions ?? []).filter((submission) => submission !== queuedSubmission)
-      this.pendingImages = [...images, ...(this.pendingImages ?? [])]
-      if (prompt) {
-        this.input = this.input ? `${prompt}\n${this.input}` : prompt
-      }
-      this.cursor = this.input.length
-      this.message = ''
-      this.log('error', error instanceof Error ? error.message : String(error), 'expand')
-      if (!this.active) this.scheduleAutoRecapTimer?.()
-      this.scheduleRender()
-      return
-    }
-    if (queuedSubmission?.cancelled) {
-      if (!this.active) this.scheduleAutoRecapTimer?.()
-      return
-    }
-    let persistedImages = []
-    let supportsNativeVision = false
-    if (images.length > 0 && this.agent === sessionAgent) {
+      if (previous) await previous
+      if (queuedSubmission?.cancelled || this.agent !== sessionAgent || this.stopPromise) return
+      let text = prompt
+      let missing = []
       try {
-        persistedImages = await this.persistImageDrafts(images)
+        // Shell commands and output are literal text, never user-selected files.
+        if (source === 'user') {
+          const expanded = await this.expandFileReferences(prompt)
+          text = expanded.text
+          missing = expanded.missing
+        }
       } catch (error) {
-        if (queuedSubmission?.cancelled) return
+        if (queuedSubmission?.cancelled || this.agent !== sessionAgent) return
         this.queuedSubmissions = (this.queuedSubmissions ?? []).filter((submission) => submission !== queuedSubmission)
         this.pendingImages = [...images, ...(this.pendingImages ?? [])]
         if (prompt) {
-          this.input = this.input
-            ? `${prompt}\n${this.input}`
-            : prompt
+          this.input = this.input ? `${prompt}\n${this.input}` : prompt
         }
         this.cursor = this.input.length
         this.message = ''
-        this.log('error', error instanceof Error ? error.message : String(error), 'image attachment')
+        this.log('error', error instanceof Error ? error.message : String(error), 'expand')
         if (!this.active) this.scheduleAutoRecapTimer?.()
         this.scheduleRender()
         return
       }
+      if (queuedSubmission?.cancelled) {
+        if (!this.active) this.scheduleAutoRecapTimer?.()
+        return
+      }
+      let persistedImages = []
+      let supportsNativeVision = false
+      if (images.length > 0 && this.agent === sessionAgent) {
+        try {
+          persistedImages = await this.persistImageDrafts(images)
+          if (this.agent !== sessionAgent) return
+        } catch (error) {
+          if (queuedSubmission?.cancelled || this.agent !== sessionAgent) return
+          this.queuedSubmissions = (this.queuedSubmissions ?? []).filter((submission) => submission !== queuedSubmission)
+          this.pendingImages = [...images, ...(this.pendingImages ?? [])]
+          if (prompt) {
+            this.input = this.input
+              ? `${prompt}\n${this.input}`
+              : prompt
+          }
+          this.cursor = this.input.length
+          this.message = ''
+          this.log('error', error instanceof Error ? error.message : String(error), 'image attachment')
+          if (!this.active) this.scheduleAutoRecapTimer?.()
+          this.scheduleRender()
+          return
+        }
 
-      const knownEntries = typeof this.getModelCatalog === 'function'
-        ? await this.getModelCatalog()
-        : (this.cachedModelEntries ?? [])
-      const selectedModel = () => currentModelSelection(sessionAgent, this.activeModel) ?? this.ctx?.agentDefaultModel?.currentSelection?.()
-      // Retry for a new route once. If it changes again, keep the durable
-      // attachment and use the text notice, which is valid for either model.
-      for (let attempt = 0; attempt < 2 && this.agent === sessionAgent && !queuedSubmission?.cancelled; attempt++) {
-        const selection = selectedModel()
-        const native = await resolveModelVisionSupport(this.llmService, selection, knownEntries)
-        if (this.agent !== sessionAgent || queuedSubmission?.cancelled) break
-        const current = selectedModel()
-        if (current?.provider === selection?.provider && current?.model === selection?.model) {
-          supportsNativeVision = native
-          break
+        const knownEntries = typeof this.getModelCatalog === 'function'
+          ? await this.getModelCatalog()
+          : (this.cachedModelEntries ?? [])
+        const selectedModel = () => currentModelSelection(sessionAgent, this.activeModel) ?? this.ctx?.agentDefaultModel?.currentSelection?.()
+        // Retry for a new route once. If it changes again, keep the durable
+        // attachment and use the text notice, which is valid for either model.
+        for (let attempt = 0; attempt < 2 && this.agent === sessionAgent && !queuedSubmission?.cancelled; attempt++) {
+          const selection = selectedModel()
+          const native = await resolveModelVisionSupport(this.llmService, selection, knownEntries)
+          if (this.agent !== sessionAgent || queuedSubmission?.cancelled) break
+          const current = selectedModel()
+          if (current?.provider === selection?.provider && current?.model === selection?.model) {
+            supportsNativeVision = native
+            break
+          }
         }
       }
-    }
 
-    if (queuedSubmission?.cancelled) {
-      if (!this.active) this.scheduleAutoRecapTimer?.()
-      return
-    }
-
-    // Asynchronous preparation can outlive /new or /resume. Recover the draft
-    // before producing output or adding attachment references to the new Agent.
-    if (this.agent !== sessionAgent) {
-      this.queuedSubmissions = (this.queuedSubmissions ?? []).filter((submission) => submission !== queuedSubmission)
-      this.pendingImages = [...images, ...(this.pendingImages ?? [])]
-      if (prompt) {
-        this.input = this.input ? `${prompt}\n${this.input}` : prompt
+      if (queuedSubmission?.cancelled) {
+        if (!this.active) this.scheduleAutoRecapTimer?.()
+        return
       }
-      this.cursor = this.input.length
-      this.message = ''
-      this.log('error', 'session changed while sending; message not delivered', 'submit')
-      this.scheduleRender()
-      return
-    }
-    for (const path of missing) this.log('error', `@${path} not found`)
-    if (supportsNativeVision) {
-      for (const { ref } of persistedImages) content.push({ type: 'image', attachment: ref })
-    }
 
-    let fullText = text
-    const priorBashContext = this.pendingBashContext
-    // Inject any pending bash context (command + output) from prior ! executions
-    if (this.pendingBashContext?.length) {
-      const ctxBlock = this.pendingBashContext.map(({ command, output, exitCode }) => [
-        `<bash_result command=${JSON.stringify(command)} exit_code="${exitCode ?? 'null'}">`,
-        output,
-        '</bash_result>'
-      ].join('\n')).join('\n\n')
-      fullText = fullText ? `${ctxBlock}\n\n${fullText}` : ctxBlock
-      this.pendingBashContext = undefined
-    }
-    if (!supportsNativeVision && persistedImages.length > 0) {
-      const configured = this.preferences?.visionProvider && this.preferences?.visionModel
-      const imageInfo = persistedImages.map(({ ref }) => {
-        const id = ref.attachmentId
-        if (id) this.imageAttachments.set(id, ref)
-        return imageAttachmentNotice(ref, configured)
-      }).join('\n')
-      fullText = fullText ? `${imageInfo}\n${fullText}` : imageInfo
-    }
-    if (fullText) content.push({ type: 'text', text: fullText })
-    const message = userMessage(content)
-    if (queuedSubmission) queuedSubmission.messageId = message.id
-    if (this.agent?.status !== 'running') {
-      this.streamBuffer = ''
-      this.streamHeaderCommitted = false
-      this.turnHeaderCommitted = false
-    }
-    this.clearAutoRecapTimer?.()
-    try {
-      if (this.agent?.followup) {
-        if (queuedSubmission?.target === 'next-step' && this.agent.status === 'running') {
-          await this.agent.steer(message)
-        } else {
-          await this.agent.followup(message)
+      // Recover unsent text on a switch, but never transfer images to another session.
+      if (this.agent !== sessionAgent) {
+        if (images.length || source === 'shell') return
+        this.queuedSubmissions = (this.queuedSubmissions ?? []).filter((submission) => submission !== queuedSubmission)
+        if (prompt) {
+          this.input = this.input ? `${prompt}\n${this.input}` : prompt
         }
+        this.cursor = this.input.length
+        this.message = ''
+        this.log('error', 'session changed while sending; message not delivered', 'submit')
+        this.scheduleRender()
+        return
       }
-    } catch (error) {
-      this.queuedSubmissions = (this.queuedSubmissions ?? []).filter((submission) => submission !== queuedSubmission)
-      this.pendingImages = [...images, ...(this.pendingImages ?? [])]
-      this.pendingBashContext = priorBashContext
-      if (prompt) {
-        this.input = this.input ? `${prompt}\n${this.input}` : prompt
+      for (const path of missing) this.log('error', `@${path} not found`)
+      if (supportsNativeVision) {
+        for (const { ref } of persistedImages) content.push({ type: 'image', attachment: ref })
       }
-      this.cursor = this.input.length
-      this.message = ''
-      if (!this.active) this.scheduleAutoRecapTimer?.()
-      this.log('error', error instanceof Error ? error.message : String(error), 'followup')
+
+      let fullText = text
+      const priorBashContext = this.pendingBashContext
+      // Inject any pending bash context (command + output) from prior ! executions
+      if (this.pendingBashContext?.length) {
+        const ctxBlock = this.pendingBashContext.map(({ command, output, exitCode }) => [
+          `<bash_result command=${JSON.stringify(command)} exit_code="${exitCode ?? 'null'}">`,
+          output,
+          '</bash_result>'
+        ].join('\n')).join('\n\n')
+        fullText = fullText ? `${ctxBlock}\n\n${fullText}` : ctxBlock
+        this.pendingBashContext = undefined
+      }
+      if (!supportsNativeVision && persistedImages.length > 0) {
+        const configured = this.preferences?.visionProvider && this.preferences?.visionModel
+        const imageInfo = persistedImages.map(({ ref }) => {
+          const id = ref.attachmentId
+          if (id) this.imageAttachments.set(id, ref)
+          return imageAttachmentNotice(ref, configured)
+        }).join('\n')
+        fullText = fullText ? `${imageInfo}\n${fullText}` : imageInfo
+      }
+      if (fullText) content.push({ type: 'text', text: fullText })
+      const message = userMessage(content)
+      if (queuedSubmission) queuedSubmission.messageId = message.id
+      if (this.agent?.status !== 'running') {
+        this.streamBuffer = ''
+        this.streamHeaderCommitted = false
+        this.turnHeaderCommitted = false
+      }
+      this.clearAutoRecapTimer?.()
+      try {
+        if (this.agent?.followup) {
+          if (queuedSubmission?.target === 'next-step' && this.agent.status === 'running') {
+            await this.agent.steer(message)
+          } else {
+            await this.agent.followup(message)
+          }
+        }
+      } catch (error) {
+        if (this.agent !== sessionAgent) return
+        this.queuedSubmissions = (this.queuedSubmissions ?? []).filter((submission) => submission !== queuedSubmission)
+        this.pendingImages = [...images, ...(this.pendingImages ?? [])]
+        this.pendingBashContext = priorBashContext
+        if (prompt && source === 'user') {
+          this.input = this.input ? `${prompt}\n${this.input}` : prompt
+        }
+        this.cursor = this.input.length
+        this.message = ''
+        if (!this.active) this.scheduleAutoRecapTimer?.()
+        this.log('error', error instanceof Error ? error.message : String(error), 'followup')
+      } finally {
+        this.scheduleRender()
+      }
     } finally {
-      this.scheduleRender()
+      turn.resolve()
+      if (this.submissionTail === turn.promise) this.submissionTail = undefined
     }
   }
 
@@ -3849,13 +3902,15 @@ export class TuiApp {
     this.message = `running /${commandName}…`
     this.scheduleRender()
     const controller = new AbortController()
-    const onInterrupt = () => controller.abort()
-    process.stdin.once('data', onInterrupt)
+    const agent = this.agent
+    this.commandControllers ??= new Set()
+    this.commandControllers.add(controller)
     let restoreImages = false
     try {
       const encodedImages = this.commandImages(images)
       if (encodedImages.length !== images.length) restoreImages = true
       const execution = await registry.execute(this.agent, line, encodedImages, controller.signal)
+      if (this.agent !== agent) return
       const result = execution?.result
       if (result?.kind === 'success') {
         this.log('ok', result.text ?? 'done', `/${commandName}`)
@@ -3867,14 +3922,14 @@ export class TuiApp {
       }
     } catch (error) {
       restoreImages = true
-      this.log('error', error instanceof Error ? error.message : String(error), `/${commandName}`)
+      if (this.agent === agent) this.log('error', error instanceof Error ? error.message : String(error), `/${commandName}`)
     } finally {
-      process.stdin.off('data', onInterrupt)
-      if (restoreImages && images.length > 0) {
-        this.pendingImages = [...images, ...(this.pendingImages ?? [])]
+      this.commandControllers.delete(controller)
+      if (this.agent === agent) {
+        if (restoreImages && images.length > 0) this.pendingImages = [...images, ...(this.pendingImages ?? [])]
+        if (!this.commandControllers.size) this.message = ''
+        this.scheduleRender()
       }
-      this.message = ''
-      this.scheduleRender()
     }
   }
 
@@ -6023,6 +6078,9 @@ export class TuiApp {
     isResumed = false,
     sessionEvents: restoredEvents = null
   }) {
+    for (const controller of this.commandControllers ?? []) controller.abort()
+    this.commandControllers?.clear()
+    this.submissionTail = undefined
     this.handle = handle
     this.agent = handle.agent
     this.modelSelectionOperation = undefined
@@ -6055,6 +6113,7 @@ export class TuiApp {
     this.queuedSubmissions = []
     this.messageQueuePanel = undefined
     this.pendingImages = []
+    this.imageReads?.clear()
     this.localLog = []
     this.localEventCounter = 0
     this.lastRecappedSeq = undefined
@@ -7950,6 +8009,7 @@ export class TuiApp {
       this.scheduleRender()
       return
     }
+    if (this.activeBash) this.backgroundBash(this.activeBash, 'new command')
     this.message = 'running command… · Ctrl+B background'
     this.scheduleRender()
     const shell = process.env.SHELL || (process.platform === 'win32' ? (process.env.COMSPEC || 'cmd.exe') : '/bin/bash')
@@ -8003,6 +8063,12 @@ export class TuiApp {
       if (this.agent !== agent) return
       if (this.activeBash === active) {
         this.activeBash = undefined
+        if (active.stopRequested || this.stopPromise) {
+          this.lastBashCommand = undefined
+          this.message = ''
+          this.scheduleRender()
+          return
+        }
         this.finishBash(error ? null : code, error ? `\n(spawn failed: ${error.message})` : active.output)
       } else {
         if (error) {
@@ -8036,7 +8102,7 @@ export class TuiApp {
       const prompt = `! ${cmd}\n${preview || '(no output)'}`
       this.message = 'queued'
       this.scheduleRender()
-      void this.submitUserMessage(prompt, [], [])
+      void this.submitUserMessage(prompt, [], [], undefined, 'shell')
     } else {
       const label = code === null ? 'spawn failed' : `exit ${code}`
       if (preview) this.log(code === 0 ? 'ok' : 'error', preview, label)
@@ -8266,32 +8332,13 @@ export class TuiApp {
     if (process.stdin.isTTY && !process.stdin.isRaw) {
       this.recoverTerminalInputModes({ enterAltScreen: true, repaint: true })
     }
-    const value = chunk.toString('utf8')
+    const value = this.stdinDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
     // One-shot compatibility aid for terminal-specific wheel bugs. It records
     // only a complete control sequence, never ordinary typed or pasted text.
     if (process.env.DSH_TUI_DEBUG_INPUT === '1' && !this.inputRouter.inPaste && /^\x1b(?:\[[0-?]*[ -/]*[@-~]|O[\x40-\x7e])$/.test(value)) {
       void appendFile(join(this.stateDir(), 'input-debug.log'), `${new Date().toISOString()} ${JSON.stringify(value)}\n`).catch(() => {})
     }
-    if (this.imageParser.busy || value.includes('\x1b]1337;') || value.includes('\x1b_G')) {
-      const parsed = this.imageParser.feed(chunk)
-      if (parsed) {
-        clearTimeout(this.imageFlushTimer)
-        if (parsed.image) {
-          if (parsed.image.ack) process.stdout.write(parsed.image.ack)
-          void this.acceptImage(parsed.image)
-        } else if (parsed.error) {
-          this.log('error', parsed.error, 'Cmd+V')
-          this.scheduleRender()
-        }
-        if (parsed.remainder) this.handleInput(parsed.remainder)
-        return
-      }
-      if (this.imageParser.busy) {
-        this.scheduleImageFlush()
-        return
-      }
-    }
-    const decoded = this.stdinDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    const decoded = this.imageParser.busy ? this.handleImageInput(value) : value
     if (decoded) {
       // Record boundaries and routing without persisting typed or pasted text.
       if (process.env.DSH_TUI_TRACE_INPUT === '1') {
@@ -8791,6 +8838,12 @@ export class TuiApp {
       }
     }
 
+    if ((value === '\x03' || value === '\x1b') && this.commandControllers?.size) {
+      const controller = Array.from(this.commandControllers).at(-1)
+      controller.abort()
+      return
+    }
+
     if (value === '\x1b') {
       const isScrolledAwayFromEnd = this.viewport && (
         !this.viewport.followEnd || this.viewport.scrollTop < this.viewport.maxScroll()
@@ -8870,13 +8923,16 @@ export class TuiApp {
     if (value === '\x10') return this.openCommandPalette()
     if (value === '\x16') {
       void (async () => {
+        const draft = this.pendingImages
         const pasted = await this.tryPasteClipboardImage()
+        if (draft !== this.pendingImages) return
         if (!pasted) {
           try {
             const { execFile } = await import('node:child_process')
             const { promisify } = await import('node:util')
             const execFileAsync = promisify(execFile)
             const { stdout } = await execFileAsync(process.platform === 'darwin' ? 'pbpaste' : 'xclip', process.platform === 'darwin' ? [] : ['-selection', 'clipboard', '-o'], { timeout: 2000 })
+            if (draft !== this.pendingImages) return
             if (stdout) {
               this.lastClipboardImagePasteError = undefined
               this.handlePaste(stdout)
@@ -8925,21 +8981,39 @@ export class TuiApp {
     if (PRINTABLE_INPUT.test(value)) return this.insertText(value)
   }
 
-  scheduleImageFlush() {
+  handleImageInput(value, draft = this.pendingImages) {
+    if (!this.imageParser.busy) this.imageDraft = draft
+    const parsed = this.imageParser.feed(value)
+    if (parsed) return this.finishImageInput(parsed)
     clearTimeout(this.imageFlushTimer)
     this.imageFlushTimer = setTimeout(() => {
       this.imageFlushTimer = undefined
       const result = this.imageParser.flushAwait()
-      if (!result) return
+      if (result) {
+        const remainder = this.finishImageInput(result)
+        if (remainder) this.inputRouter.processInput(remainder)
+      }
+    }, 50)
+    return ''
+  }
+
+  finishImageInput(result) {
+    clearTimeout(this.imageFlushTimer)
+    const draft = this.imageDraft
+    this.imageDraft = undefined
+    if (draft === this.pendingImages) {
       if (result.image) {
         if (result.image.ack) process.stdout.write(result.image.ack)
-        void this.acceptImage(result.image)
+        const count = draft.length
+        const task = this.acceptImage(result.image)
+        // A synchronous image is already in the draft before the next key.
+        if (draft.length === count) void this.trackImageRead(task)
       } else if (result.error) {
         this.log('error', result.error, 'Cmd+V')
+        this.scheduleRender()
       }
-      if (result.remainder) this.handleInput(result.remainder)
-      this.scheduleRender()
-    }, 50)
+    }
+    return result.remainder ?? ''
   }
 
   onEscapeSequence(value) {
