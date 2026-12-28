@@ -72,6 +72,23 @@ class MockAdapter {
     const wantsTools = (options.tools?.length ?? 0) > 0
     const queuePrompt = messages.findLast((message) => message.role === 'user' && message.source?.kind === 'user')
       ?.content.filter((block) => block.type === 'text').map((block) => block.text).join('\n') ?? ''
+    // Cross the profile's 160k pressure threshold with reported model usage.
+    // Only the real compactor can put the resulting marker in a checkpoint.
+    if (['smoke-pressure', 'smoke-after-pressure', 'smoke-resume-pressure'].includes(queuePrompt)) {
+      const checkpoint = messages.some(message => message.source?.kind === 'compact-checkpoint'
+        && message.content.some(block => block.text?.includes('mock checkpoint summary')))
+      const seed = queuePrompt === 'smoke-pressure' && options.purpose !== 'compaction'
+      let text = 'pressure-checkpoint-missing'
+      if (seed) text = 'test context '.repeat(500) + 'pressure-ready'
+      else if (options.purpose === 'compaction') text = 'mock checkpoint summary'
+      else if (checkpoint) text = queuePrompt === 'smoke-resume-pressure'
+        ? 'pressure-checkpoint-restored' : 'pressure-checkpoint-received'
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'usage', usage: { inputTokens: seed ? 160000 : 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
     if (queuePrompt === 'smoke-tools') {
       const text = [...(options.tools ?? []).map((tool) => `catalog-tool:${tool.name}`), 'catalog-end'].join('\n')
       yield { type: 'text-delta', index: 0, text }

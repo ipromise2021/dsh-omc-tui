@@ -39,9 +39,9 @@ Reasoning effort 必须来自具体模型的 `reasoning.efforts` 元数据。官
 
 用户确认 effort 后，TUI 将当前 provider、model 与规范化 effort ID 作为一份完整选择交给 `agentDefaultModel.saveSelection()`。内存状态只在 Harness 设置写入成功后更新，因此新会话可通过 `currentSelection()` 恢复相同档位，写入失败也不会造成界面状态与持久化配置分叉。直接命令输入必须先匹配当前模型声明的 effort；无效值不会持久化。选择不支持 reasoning effort 的模型时，通过省略 `reasoningEffort` 的完整保存清除旧覆盖值。
 
-## DSH 0.4.0-rc.1 适配（未发布）
+## DSH 0.4.0-rc.1 适配（TUI v0.2.21）
 
-npm 的 `latest` 仍是 `0.3.0-rc.5`，`0.4.0-rc.1` 在 `next`。日常使用以 `0.3.0-rc.5` 为基线。
+2026-12-28 核对 npm，DSH 的 `latest` 与 `next` 均为 [`0.4.0-rc.1`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)。建议固定候选版本，Node.js 需满足 `^24.22.3 || >=26.13.1`。
 
 - **Preset 装配**　Standard 和 Cordis 在 `rc.5` 保留 Workflow，`0.4.0-rc.1` 跳过已移除的插件。PTC 和 Minimal 通过官方 `tools.restrict()` 屏蔽旧 Base 声明的全局 `workflow`，Minimal 也屏蔽旧版的独立 `list_agents`。
 - **任务投影**　`0.4.0-rc.1` 先以 `attached: true` 登记前台 Shell，超时后经 `detached` 转入后台。`/jobs`、状态栏计数和事件刷新都排除 `attached` 任务，与官方 `job-controller/rows.ts` 一致。退出确认和退出清理仍包含前台任务，避免遗留进程。
@@ -52,13 +52,16 @@ npm 的 `latest` 仍是 `0.3.0-rc.5`，`0.4.0-rc.1` 在 `next`。日常使用以
 
 | 检查 | `0.4.0-rc.1` | `0.3.0-rc.5` |
 | --- | --- | --- |
-| `test:harness` | 10/10，含真实 `LocalJobRegistry` 的 attached → detached | 9/9，attached 用例按能力跳过 |
+| `test:harness` | 11/11，含多目录与真实 `LocalJobRegistry` 的 attached → detached | 9/9，attached 用例按能力跳过 |
 | `--dump-config` 与默认配置启动、退出 | 通过 | 通过 |
 | PTY 八组（含提问超时与作答、PTC、四 preset 工具目录） | 8/8，Standard/Cordis 无 `workflow` | 8/8，Standard/Cordis 保留 `workflow` |
 | 跨版本恢复 | `rc.5` 生成的会话在 `0.4.0-rc.1` 通过 `/resume`、`-c`、模型、effort 和图片路由 | — |
 | 真实 Bash 超时与手动压缩 | Bash 超时后的状态栏、`/jobs` 完成状态及会话恢复通过，`/compact` 成功生成检查点 | 见下节 |
 
-未覆盖：`0.4.0-rc.1` 自动压力压缩的真实触发、多目录工作区与会话全文搜索。PTY 需在宿主沙箱外运行，否则 `sandbox-exec` 无法嵌套，PTC 会失败。
+- **多目录工作区**　集成测试通过 `workspaceRegistry.environments.setResources()` 配置两个真实目录，使用 `workingDirectory.set()` 切换活动目录。验证同名文件引用、文件补全和相对导出路径跟随活动目录，`@` 引用不能通过 `..` 读取另一个目录。TUI 没有新增多目录管理界面。
+- **自动压力压缩**　PTY 测试使用 200,000 token 的模型窗口，mock Provider 报告 160,000 输入 token，触发 Harness 的自动压缩。验证下一次请求和 `-c` 恢复后的请求都包含带摘要的 `compact-checkpoint`。用量与摘要由本地夹具提供，压缩决策、会话存储与恢复由真实 Harness 执行。
+
+未覆盖真实云模型的长上下文压力、会话全文搜索和多目录管理界面。PTY 需在宿主沙箱外运行，否则 `sandbox-exec` 无法嵌套，PTC 会失败。
 
 ## DSH 0.3.0-rc.5 适配（TUI v0.2.20-rc.2）
 
@@ -120,7 +123,7 @@ npm 的 `latest` 仍是 `0.3.0-rc.5`，`0.4.0-rc.1` 在 `next`。日常使用以
 | PTC 与恢复 | 两版均执行真实 PTC 程序；覆盖模型/effort、pending 选择、`/resume` / `-c`、审批、图片、队列与四 preset 工具目录 |
 | 源码与审查 | 两版测试夹具 60 个源码/配置文件及 mock adapter 与工作区一致；独立只读审查无待修问题，`git diff --check` 通过 |
 
-本机全局 CLI 已按用户要求升级为 `0.2.3-alpha.2`；rc.5 在独立 runtime 中验证。日常 Profile 配置未用于测试。源码安装默认推荐 `0.2.2-rc.5`；本轮改动尚未发布到 npm。
+该轮历史验证使用全局 CLI `0.2.3-alpha.2` 和独立运行时 `0.2.2-rc.5`，未使用日常 Profile 配置。
 
 测试均使用无凭据 mock Profile；仅模型响应为本地夹具，CLI、Agent Loop、持久化、审批、图片处理与工具执行使用真实 Harness。未覆盖真实云模型、实际浏览器操作、真实工作树创建或 Windows/Linux；不将预发布范围声明视为对未来版本的验证。
 

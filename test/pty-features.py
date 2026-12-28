@@ -148,8 +148,12 @@ try:
     drain(0.4)
     send("\r")
     assert wait_for("SELECT VARIANT", 5), "variant picker did not open after model selection"
-    send("\r")
     assert wait_for("mock/mock-v2 (active now · new sessions default)", 10), "model switch log missing"
+    # The model notice precedes variant persistence. Wait for the effort
+    # confirmation so the picker cannot consume the next prompt.
+    buf = b""
+    send("\r")
+    assert wait_for("(new sessions default)", 15), "variant save confirmation missing"
     snapshot("model-switched")
     # 6. the switch applies to the NEXT turn in the SAME session
     buf = b""  # repeated approval/output markers must come from this turn

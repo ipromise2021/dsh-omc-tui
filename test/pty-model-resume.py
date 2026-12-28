@@ -184,6 +184,26 @@ try:
         print('✓ pending model/effort selection survives -c before another request')
     print('✓ model resume smoke: model/effort switch, /resume, -c, images, prompt identity and /btw effort')
 
+    if version == '0.4.0-rc.1':
+        terminal = Terminal()
+        terminal.wait('type a message', timeout=40)
+        terminal.wait('dsh-tui-mock-ready')
+        terminal.command('smoke-pressure', 'pressure-ready')
+        terminal.drain(0.5)
+        terminal.command('smoke-after-pressure', 'pressure-checkpoint-received')
+        terminal.drain(0.6)
+        terminal.exit()
+        terminal.close()
+        terminal = Terminal('-c')
+        terminal.wait('type a message', timeout=40)
+        terminal.wait('dsh-tui-mock-ready')
+        terminal.command('smoke-resume-pressure', 'pressure-checkpoint-restored')
+        terminal.drain(0.6)
+        terminal.exit()
+        terminal.close()
+        terminal = None
+        print('✓ automatic pressure checkpoint reaches the next request and survives -c')
+
     # Verify schemas actually exposed to the model, rather than only checking
     # that the blank-session preset picker reports a successful switch.
     for number, preset in ((3, 'minimal'), (4, 'cordis'), (1, 'standard'), (2, 'ptc')):

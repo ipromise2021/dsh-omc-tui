@@ -1,7 +1,9 @@
 import { installSessions, createSession } from './fixtures/harness-session.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { resolve } from 'node:path'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { TuiApp } from '../src/index.js'
@@ -314,4 +316,48 @@ test('effective Harness permissions follow sandbox policy changes after a named 
   session.append('sandbox/mode', { mode: 'read-only' })
   assert.equal(ctx.permissionPresets.current(session), 'read-only')
   assert.equal(app.permissionName, 'read-only')
+})
+
+const workspace = await loadOptional('dsh-workspace')
+test('multi-directory workspace follows the active root for references, completion and exports', {
+  skip: !workspace?.EnvironmentResourcesInvalidError && 'runtime has no multi-directory environments'
+}, async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'dsh-tui-roots-'))
+  const ctx = new Context()
+  try {
+    const dirs = ['alpha', 'beta'].map(name => join(root, name))
+    for (const [i, dir] of dirs.entries()) {
+      await mkdir(dir)
+      await writeFile(join(dir, 'note.md'), 'directory ' + i)
+      await writeFile(join(dir, 'only-' + i), '')
+    }
+    await installSessions(ctx)
+    await ctx.plugin((await load('dsh-storage')).default)
+    await ctx.plugin(await load('dsh-storage-json'), { root: join(root, 'storage') })
+    await ctx.plugin(await load('dsh-storage-domain'), { backend: 'json' })
+    await ctx.plugin(await load('dsh-session-persistence-jsonl'), { root: join(root, 'sessions') })
+    await ctx.plugin(workspace.default)
+    await ctx.plugin((await load('dsh-fs-local')).default, { cwd: dirs[0] })
+    await ctx.plugin((await load('dsh-working-directory')).default, { defaultDirectory: dirs[0] })
+    const registry = ctx.workspaceRegistry
+    const record = await registry.create(dirs[0], 'two roots')
+    const environment = await registry.environments.setResources(record.defaultEnvironmentId,
+      dirs.map(path => ({ kind: 'dir', path })))
+    const agent = { ctx, session: await createSession(ctx, 'two-roots'), inject() {} }
+    const app = Object.assign(Object.create(TuiApp.prototype), { agent, currentFileQuery: 'only-', scheduleRender() {} })
+    assert.equal(environment.resources.length, 2)
+    for (const [i, resource] of environment.resources.entries()) {
+      await ctx.workingDirectory.set(agent, resource.path)
+      const other = i === 0 ? 'beta' : 'alpha'
+      const expanded = await app.expandFileReferences(`@note.md @../${other}/note.md`)
+      assert.ok(expanded.text.includes('directory ' + i))
+      assert.deepEqual(expanded.missing, [`../${other}/note.md`])
+      await app.refreshFilePicker('', 'only-')
+      assert.deepEqual(app.filePicker.entries.map(entry => entry.name), ['only-' + i])
+      assert.equal(app.resolveExportDirectoryInput('out'), join(dirs[i], 'out'))
+    }
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
 })
