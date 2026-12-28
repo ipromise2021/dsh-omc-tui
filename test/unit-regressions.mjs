@@ -1025,6 +1025,15 @@ const resumeListApp = {
 }
 assert.equal((await TuiApp.prototype.findResumeRecord.call(resumeListApp, '/project')).header.id, 'session-3')
 assert.equal(resumeListCalls, 1, '-c selects from one metadata listing without reading every full log')
+const exactApp = Object.assign(Object.create(TuiApp.prototype), resumeListApp)
+const exactRecord = await exactApp.findResumeRecord('/project', 'session-1')
+assert.equal(exactRecord.header.id, 'session-1', 'an explicit ID must override MRU order')
+await assert.rejects(exactApp.findResumeRecord('/project', 'session-missing'))
+await assert.rejects(exactApp.findResumeRecord('/other', 'session-1'))
+for (const override of [{ live: true }, { persisted: false }, { header: { ...exactRecord.header, origin: 'subagent' } }]) {
+  exactApp.sessionListCache = { at: Date.now(), records: [{ ...exactRecord, ...override }, resumeRecords[3]] }
+  await assert.rejects(exactApp.findResumeRecord('/project', 'session-1'))
+}
 const openPickerPromise = TuiApp.prototype.openPicker.call(resumeListApp)
 await openPickerPromise
 assert.equal(resumeListApp.picker.sessions.length, 53, 'Cached title projections open the full history list immediately')
@@ -5786,6 +5795,9 @@ inertDispose()
 
   // 4.3 Timer lifecycle: empty submit, local commands, and async error recovery
   const lifecycleApp = new TuiApp({ get: () => null })
+  // Local commands must never write the user's input history or session index.
+  lifecycleApp.appendHistory = noop
+  lifecycleApp.touchMru = noop
   lifecycleApp.agent = {
     session: { events: recapEvents, id: 'test-session' },
     status: 'idle',

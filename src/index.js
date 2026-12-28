@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { createConnection } from 'node:net'
 import z from '@deepseek-ai/schemastery'
 import { spawn, spawnSync } from 'node:child_process'
 import { constants, existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -57,6 +58,21 @@ import {
 } from './renderer/index.js'
 
 export const name = 'dsh-omc-tui'
+
+// Report only the foreground session after it has been mounted. Harness may also
+// create background agents, so agent/created alone cannot identify this session.
+function reportTerminalSession(id, title) {
+  const { ACLI_LAB_HOOK_SOCKET: path, ACLI_LAB_LIFECYCLE_TOKEN: token, ACLI_LAB_HOOK_SESSION: session } = process.env
+  if (process.env.ACLI_LAB_HOOK_AGENT !== 'omc-tui' || !path || !token || !session || !id) return
+  try {
+    const socket = createConnection(path)
+    socket.setTimeout(1000, () => socket.destroy())
+    socket.on('error', () => socket.destroy())
+    socket.once('connect', () => socket.end(`acli1 ${token} ${session} omc-session\n${JSON.stringify({ id, title })}`))
+    socket.unref()
+  } catch {}
+}
+
 export const inject = ['agentDefaultModel', 'agentPresets', 'agents', 'permissionPresets', 'commands', 'sessionQuery', 'settings', 'systemPrompt', 'tools']
 
 // DSH v0.1.7 derives live settings from each Loader entry's Config schema.
@@ -834,15 +850,21 @@ export class TuiApp {
     try {
       // 2. Parallel background data loading
       void this.loadSystemEnv()
-      const launcherArgs = this.ctx.get('cmdlineArgs')?.get?.() ?? []
-      const continueLast = launcherArgs.includes('-c') || launcherArgs.includes('--continue') || process.argv.includes('-c') || process.argv.includes('--continue')
-      this.initializing.continuing = continueLast
+      const launcherArgs = this.ctx.get('cmdlineArgs')?.get?.() ?? process.argv.slice(2)
+      const continueLast = launcherArgs.includes('-c') || launcherArgs.includes('--continue')
+      const resumeIndex = launcherArgs.indexOf('--resume')
+      const resumeId = resumeIndex < 0 ? undefined : launcherArgs[resumeIndex + 1]
+      if (resumeIndex >= 0 && (continueLast || launcherArgs.lastIndexOf('--resume') !== resumeIndex ||
+        !resumeId || !/^session-[a-zA-Z0-9_-]{1,120}$/.test(resumeId))) {
+        throw new Error('expected --resume <session-id> without --continue')
+      }
+      this.initializing.continuing = continueLast || !!resumeId
 
       const [,,, resumeRecord] = await Promise.all([
         this.loadHistory(),
         this.loadMru(),
         this.loadShellHistory(cwd),
-        continueLast ? this.findResumeRecord(cwd) : Promise.resolve(undefined)
+        this.initializing.continuing ? this.findResumeRecord(cwd, resumeId) : Promise.resolve(undefined)
       ])
 
       const selection = this.ctx.agentDefaultModel.currentSelection()
@@ -870,6 +892,7 @@ export class TuiApp {
           dispose = res.dispose
           isResumed = true
         } catch (err) {
+          if (resumeId) throw err
           const reason = err instanceof Error ? err.message : String(err)
           this.log('error', `failed to resume session ${resumeRecord.header.id.slice(0, 8)} (${reason}), fallback to fresh session`, 'init')
           const res = await this.ctx.agents.create(createOptions)
@@ -940,6 +963,7 @@ export class TuiApp {
       this.finishInitialization(startupResumeAgent)
       this.startBackgroundInitialization()
     }
+    reportTerminalSession(this.agent.session.header.id)
   }
 
   finishInitialization(resumedAgent = undefined) {
@@ -990,12 +1014,17 @@ export class TuiApp {
     }))
   }
 
-  async findResumeRecord(cwd) {
+  async findResumeRecord(cwd, sessionId) {
     // Call through the prototype so a partial host object (tests, embedders) only
     // needs the sessionQuery surface, not this cache helper.
     const records = (await TuiApp.prototype.listSessionRecords.call(this))
       .filter((record) => record.persisted && !record.live && !isSubagentSession(record) && (record.header?.cwd ?? record.cwd) === cwd)
       .sort((a, b) => ((this.mru?.[b.header.id] ?? b.header.createdAt) - (this.mru?.[a.header.id] ?? a.header.createdAt)))
+    if (sessionId !== undefined) {
+      const matches = records.filter(record => record.header.id === sessionId)
+      if (matches.length !== 1) throw new Error('requested session is unavailable in this directory')
+      return matches[0]
+    }
     if (records.length === 0) throw new Error(`no previous Harness session found for ${cwd}; start once without -c`)
     return records[0]
   }
@@ -1278,7 +1307,7 @@ export class TuiApp {
         } catch {}
         const sessionId = this.agent.session.header?.id
         if (sessionId) {
-          process.stdout.write(`Resume this session with:\n  dsh --resume ${sessionId}\n\n`)
+          process.stdout.write(`Resume this session with:\n  dsh --profile tui --resume ${sessionId}\n\n`)
         }
       }
 
@@ -1991,6 +2020,10 @@ export class TuiApp {
       this.streaming.tool = draft
       this.scheduleRender()
     }
+  }
+
+  reportSessionRename(title) {
+    reportTerminalSession(this.agent?.session?.header?.id, title)
   }
 
   onSessionEvent(session, event) {
@@ -6163,6 +6196,7 @@ export class TuiApp {
       this.imageAttachments?.clear()
     }
     this.refreshContextTokens?.()
+    reportTerminalSession(this.agent.session.header?.id)
   }
 
   async cleanupPreviousSession(previousHandle, previousRequestOverrideDispose, previousSkillOverrideDisposers, previousDangerGuardDispose) {

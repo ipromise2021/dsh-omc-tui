@@ -59,6 +59,7 @@ export function handleLocalCommand(app, commandName, line = '') {
         try {
           const accepted = titles.rename(session, title)
           app.log('ok', `session renamed to: ${accepted.title}`, '/rename')
+          app.reportSessionRename?.(accepted.title)
         } catch (error) {
           app.log('error', error instanceof Error ? error.message : String(error), '/rename')
         }
