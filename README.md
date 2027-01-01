@@ -4,12 +4,12 @@
 
 [![GitHub](https://img.shields.io/badge/GitHub-ipromise2021%2Fdsh--omc--tui-181717?style=flat-square&logo=github)](https://github.com/ipromise2021/dsh-omc-tui)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-[![DeepSeek Harness](https://img.shields.io/badge/Harness-0.3.0--rc.5-00bcd4?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![DeepSeek Harness](https://img.shields.io/badge/Harness-0.4.0--rc.2-00bcd4?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node.js](https://img.shields.io/badge/Node.js-22.19%2B%20%7C%2024.2%2B-green?style=flat-square)](package.json)
 
 **DeepSeek Harness 的终端原生 TUI**
 
-> **[TUI v0.2.22](https://www.npmjs.com/package/dsh-omc-tui/v/0.2.22) 适配 [DSH 0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)。DSH 仍处于候选阶段，安装时请[指定版本](#安装和启动)。**
+> **[TUI v0.2.23](https://www.npmjs.com/package/dsh-omc-tui/v/0.2.23) 适配 [DSH 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2)。DSH 仍处于候选阶段，安装时请[指定版本](#安装和启动)。**
 > **TUI `v0.2.17` 配套 DSH `v0.2.0-rc.2`，请按版本匹配安装。**
 
 独立视口差分渲染，提供图片输入、划选回看、任务与 Plan 面板、行内审批和 Danger Guard 看门狗。
@@ -49,6 +49,10 @@ npx --yes @deepseek-ai/dsh@0.2.1-rc.5 --profile tui
 | 会话恢复 | 从 Harness 的 durable session events 重建 TUI 视图 |
 
 插件通过 Harness API 创建和恢复 Agent、提交业务操作；会话与权限不在插件内另建真相源。`!` Shell 进程属于当前 TUI，若 Jobs 服务无法注册，后台任务会暂存在当前进程内，退出后不能从该本地列表恢复。`standard`、`ptc`、`minimal`、`cordis` 四种 Agent preset 由 DSH preset registry 组合；`/preset` 可查看和切换，已有对话时会先确认新建会话。
+
+## DSH `0.4.0-rc.2` 适配
+
+对照 `rc.1` 与 `rc.2` 发布源码，TUI 依赖的 Agent、Session、Jobs、工具、审批、问答、权限与命令服务保持一致，`dsh-base` 组合行未变，patch 与事件投影无需调整。官方升级指南的唯一条目是 `write` / `apply_patch` 新建文本文件改为请求 `0644` 权限（受 umask 限制）；该行为属于 Harness 工具，需要私有文件时请在启动 DSH 前设置 `umask 077`。验证范围见[兼容性契约](HARNESS_COMPATIBILITY.md)。
 
 ## DSH `0.4.0-rc.1` 适配
 
@@ -135,8 +139,8 @@ DeepSeek-V41-Flash（模型 ID `deepseek-flash`）现为上游默认模型，支
 
 ## 环境要求
 
-- Node.js `22.19+`（22.x）或 `24.2+`。DSH `0.2.2` rc 要求 `24.9+`，`0.2.3-alpha.2` 以及 `0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.5` 和 `0.4.0-rc.1` 要求 `^24.22.3 || >=26.13.1`
-- npm 和 GitHub 上的 TUI `0.2.19` 支持 DSH `0.2.2-rc.3` / `rc.5`、`0.2.3-alpha.2` 和 `0.3.0-rc.2`。DSH `0.3.0-rc.3` 搭配 TUI `0.2.20-rc.1`，DSH `0.3.0-rc.5` 搭配 TUI `0.2.20-rc.2`，DSH `0.4.0-rc.1` 搭配 TUI `0.2.22`
+- Node.js `22.19+`（22.x）或 `24.2+`。DSH `0.2.2` rc 要求 `24.9+`，`0.2.3-alpha.2` 以及 `0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.5`、`0.4.0-rc.1` 和 `0.4.0-rc.2` 要求 `^24.22.3 || >=26.13.1`
+- npm 和 GitHub 上的 TUI `0.2.19` 支持 DSH `0.2.2-rc.3` / `rc.5`、`0.2.3-alpha.2` 和 `0.3.0-rc.2`。DSH `0.3.0-rc.3` 搭配 TUI `0.2.20-rc.1`，DSH `0.3.0-rc.5` 搭配 TUI `0.2.20-rc.2`，DSH `0.4.0-rc.1` 搭配 TUI `0.2.22`，DSH `0.4.0-rc.2` 搭配 TUI `0.2.23`
 - 支持 ANSI 256 色的终端
 - 图片显示建议使用 iTerm2 或支持 Kitty Graphics 的终端
 
@@ -144,11 +148,11 @@ DeepSeek-V41-Flash（模型 ID `deepseek-flash`）现为上游默认模型，支
 
 ## 安装和启动
 
-使用 Node.js `24.22.3` 和 DSH `0.4.0-rc.1` 时，从 npm 安装到 `tui` Profile：
+使用 Node.js `24.22.3` 和 DSH `0.4.0-rc.2` 时，从 npm 安装到 `tui` Profile：
 
 ```sh
-npx --yes @deepseek-ai/dsh@0.4.0-rc.1 plugin --profile tui add dsh-omc-tui@0.2.22
-npx --yes @deepseek-ai/dsh@0.4.0-rc.1 --profile tui
+npx --yes @deepseek-ai/dsh@0.4.0-rc.2 plugin --profile tui add dsh-omc-tui@0.2.23
+npx --yes @deepseek-ai/dsh@0.4.0-rc.2 --profile tui
 ```
 
 使用 DSH `0.2.1-rc.5` 时，安装 TUI `0.2.18`：

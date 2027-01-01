@@ -8,7 +8,7 @@
 2. 业务写入走官方 API：不要由 TUI 直接篡改 session log、权限状态、模型状态或 Harness 配置文件。
 3. durable event 是可重放状态的依据：恢复会话时，应由事件重建 UI，而不是使用未持久化的内存缓存猜测状态。
 4. 可选服务须 capability-detect：服务未挂载时显示明确提示或关闭该入口，不能静默伪造结果。
-5. Harness 仍为 developer preview。源码的 peer 依赖支持 `^0.2.1-rc.2 || ^0.2.2-rc.3 || ^0.2.3-alpha.2 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.5 || 0.4.0-rc.1`，Cordis 范围另包含 `^4.2.0-alpha.1`。实际运行时验证范围见下文。Session V4 的迁移由 Harness 负责，TUI 经 `readEvents()`、`snapshotEvents()` 和 `sessionQuery` 投影。工具失败兼容读取 `message.isError`、`error.info` 与旧版 `error.reason`，持久化生命周期由 `ctx.agents.create/resume()` 返回的 handle 管理。每次升级后，仍须复核 patch、注入服务、命令签名、事件 payload，并运行真实 Profile 的图片与 PTY 回归。
+5. Harness 仍为 developer preview。源码的 peer 依赖支持 `^0.2.1-rc.2 || ^0.2.2-rc.3 || ^0.2.3-alpha.2 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.5 || 0.4.0-rc.1 || 0.4.0-rc.2`，Cordis 范围另包含 `^4.2.0-alpha.1`。实际运行时验证范围见下文。Session V4 的迁移由 Harness 负责，TUI 经 `readEvents()`、`snapshotEvents()` 和 `sessionQuery` 投影。工具失败兼容读取 `message.isError`、`error.info` 与旧版 `error.reason`，持久化生命周期由 `ctx.agents.create/resume()` 返回的 handle 管理。每次升级后，仍须复核 patch、注入服务、命令签名、事件 payload，并运行真实 Profile 的图片与 PTY 回归。
 
 ## 已适配的 Harness 能力
 
@@ -38,6 +38,24 @@
 Reasoning effort 必须来自具体模型的 `reasoning.efforts` 元数据。官方适配器可直接提供能力；第三方中转或本地反向代理无法暴露该元数据时，由用户在 `models[].reasoningEfforts` 中声明选择 ID 到网关值的映射。元数据缺失时使用 Provider 默认行为，TUI 显示 `PROVIDER`，不生成或发送猜测档位；能力查询本身失败时则显示真实诊断。
 
 用户确认 effort 后，TUI 将当前 provider、model 与规范化 effort ID 作为一份完整选择交给 `agentDefaultModel.saveSelection()`。内存状态只在 Harness 设置写入成功后更新，因此新会话可通过 `currentSelection()` 恢复相同档位，写入失败也不会造成界面状态与持久化配置分叉。直接命令输入必须先匹配当前模型声明的 effort；无效值不会持久化。选择不支持 reasoning effort 的模型时，通过省略 `reasoningEffort` 的完整保存清除旧覆盖值。
+
+## DSH 0.4.0-rc.2 适配（TUI v0.2.23）
+
+2027-01-01 核对 npm，DSH 的 `latest` 与 `next` 均为 `0.4.0-rc.2`。Node.js 要求与 `rc.1` 相同：`^24.22.3 || >=26.13.1`。
+
+- **源码对照**　逐包对比 `rc.1` 与 `rc.2` 的 `src/`：TUI 注入的 `agents`、`agentDefaultModel`、`agentPresets`、`permissionPresets`、`commands`、`sessionQuery`、`settings`、`systemPrompt`、`tools` 及其依赖的 Agent loop、Session、Jobs、UserApproval、UserQuestions 包源码一致；`dsh-base/cordis.patch.yml` 组合行一致，patch 引用的 row id 与插入包均未变化。差异集中在 Web Client UI、Computer Use 与实验包，TUI 不引用；`dsh-desktop-host`、`dsh-host-authentication-desktop`、`dsh-remote-config` 三个 Desktop 包被移除，TUI 亦不引用。
+- **升级指南**　官方 `v0.4.0-rc.2` 节唯一条目：`write` 与 `apply_patch` 新建文本文件改为请求 `0644`（受宿主 umask 限制），`ctx.fs.writeText` 同样受影响。TUI 不经 `ctx.fs` 写文件，自身设置与历史文件仍由 `node:fs` 管理；需要私有文件时在启动 DSH 前设置 `umask 077`。
+- **版本声明**　peer 范围加入 `0.4.0-rc.2`，保留 `0.4.0-rc.1` 与更早版本。
+
+在 macOS、Node.js `24.22.3` 上以隔离的 `0.4.0-rc.2` npm 安装验证（`DSH_RUNTIME_DIR`）：
+
+| 检查 | `0.4.0-rc.2` |
+| --- | --- |
+| Profile 装配（隔离 `DSH_HOME`，`dsh plugin add` 本地目录后 `dsh tui --dump-config`） | 通过：无 `incompatible-version` / `skipping profile bundle`，`tui-runner`、`cordis-host-runner`、`cordis-inspect-providers`、`subagent-model-selection-settings`、`tui-legacy-preset-registry`、`mcp-chrome-devtools` 六行均在组合树中 |
+| 反向验证 | 临时移除 `0.4.0-rc.2` 的 peer 范围后，`rc.2` 启动器报 `skipping profile bundle "dsh-omc-tui"` 并省略全部 TUI 行，证明版本声明即加载门禁 |
+| `npm run verify` / `npm test` | 模块导入通过；单元套件全部通过 |
+| `test:harness` | 11/11（提问超时与作答、权限沙箱、多目录工作区），Sidecar 提示词、模型选择与标题用例通过 |
+| PTY 八组 | 未在本轮重跑；`rc.1` 结果见下节，Host 源码一致 |
 
 ## DSH 0.4.0-rc.1 适配（TUI v0.2.21）
 
